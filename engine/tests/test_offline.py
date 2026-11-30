@@ -292,6 +292,31 @@ class OfflineContractTest(unittest.TestCase):
         }
         self.assertEqual(score_lunch.recent_track_codes(request, "mains"), [])
 
+    def test_history_window_uses_as_of_not_machine_today(self):
+        """Replaying 2026-11-30 must not widen/narrow last-N vs a later calendar day."""
+        from datetime import date
+        from unittest import mock
+
+        request = {
+            "historyWindowPicks": 1,
+            "historyWindowDays": 2,
+            "historyTracks": {
+                "mains": [{"code": "1450", "at": "2026-11-25T12:00:00+08:00"}],
+            },
+        }
+        request["asOf"] = "2026-11-30"
+        self.assertEqual(score_lunch.recent_track_codes(request, "mains"), [("1450", 0)])
+        no_anchor = {k: v for k, v in request.items() if k != "asOf"}
+        with mock.patch.object(score_lunch, "shanghai_today", return_value=date(2026, 12, 15)):
+            self.assertEqual(score_lunch.recent_track_codes(no_anchor, "mains"), [])
+
+    def test_materialize_history_anchor_from_yyyymmdd_seed(self):
+        req: dict = {}
+        score_lunch.materialize_history_anchor(req, seed=20261130)
+        self.assertEqual(req.get("asOf"), "2026-11-30")
+        score_lunch.materialize_history_anchor(req, seed=1)
+        self.assertEqual(req.get("asOf"), "2026-11-30")
+
     def test_real_menu_meals_field_is_accepted(self):
         from mcp_contract import normalize_menu
 
@@ -953,11 +978,24 @@ class OfflineContractTest(unittest.TestCase):
         score_lunch.score_candidate(cand, req)
         self.assertLess(cand.meta["repeatSideMult"], 1)
         self.assertEqual(cand.meta["primarySideCode"], "4810")
+        # side_codes_of 是 explicit ∪ items 的并集：neutral 的 items 也要换成
+        # 与声明的 sideCodes 一致的轮次，不能再借用上面那份 4810/515106 的 items。
         neutral = score_lunch.ScoredCandidate(
             rotation_key="mk0884_1100_4437_4105_522021",
             human_summary="other sides",
             price_fen=2800,
-            items=cand.items,
+            items=[
+                {
+                    "productCode": "9900000884",
+                    "quantity": 1,
+                    "roundList": [
+                        {"round": "1", "comboItemList": [{"code": "1100", "quantity": 1}]},
+                        {"round": "2", "comboItemList": [{"code": "4437", "quantity": 1}]},
+                        {"round": "3", "comboItemList": [{"code": "4105", "quantity": 1}]},
+                        {"round": "4", "comboItemList": [{"code": "522021", "quantity": 1}]},
+                    ],
+                }
+            ],
             tags=["mcard_four"],
             meta={"sideCodes": ["4437", "4105"], "drinkCodes": ["522021"], "primaryMainCode": "1100"},
         )

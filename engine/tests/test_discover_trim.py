@@ -380,7 +380,26 @@ class DealDiscoveryTest(unittest.TestCase):
         cands = bc.expand_dual_1plus1(details, menu, ["522021"], "0-0", budget_fen=3500)
         doubled = [c for c in cands if product_codes(c) == ["9900016651", "9900016651"]]
         self.assertTrue(doubled)
-        self.assertTrue(all("9900016668" not in product_codes(c) for c in cands))
+        # left_burger 不会自己加倍；但右腿为空时，两条不同的 left_burger 互配，
+        # 让 1+1 能带上红区里的汉堡/鸡堡主食（1120、521147）。
+        self.assertFalse(
+            any(product_codes(c) == ["9900016668", "9900016668"] for c in cands)
+        )
+        self.assertFalse(
+            any(product_codes(c) == ["9900016655", "9900016655"] for c in cands)
+        )
+        cross = [
+            c for c in cands if set(product_codes(c)) == {"9900016655", "9900016668"}
+        ]
+        self.assertTrue(cross)
+        cross_flat = {
+            ci["code"]
+            for c in cross
+            for item in c["items"]
+            for rnd in item["roundList"]
+            for ci in rnd["comboItemList"]
+        }
+        self.assertTrue({"1120", "521147"} & cross_flat)
         self.assertTrue(all(c["listPriceFen"] <= 3500 for c in doubled))
         self.assertTrue(all(c["listPriceFen"] == 2980 for c in doubled))
         self.assertNotIn("9900016668", bc.FALLBACK_DUAL_RIGHT)
@@ -425,15 +444,23 @@ class DealDiscoveryTest(unittest.TestCase):
         self.assertIsNone(score_lunch.hard_filter(scored, req))
 
         diag = bc.explain_families(details, menu, {}, ["dual_1plus1"], 3500, cands)
-        blockers = diag["dual_1plus1"]["blockers"]
-        self.assertIn("no_discovered_legs", blockers)
+        row = diag["dual_1plus1"]
+        self.assertGreater(row["generated"], 0)
+        # 右腿为空但 left×left / two_left_three 已出候选：不是失败，不写 no_discovered_legs
+        self.assertNotIn("no_discovered_legs", row["blockers"])
+        self.assertEqual(row["legs"]["right"], [])
+        self.assertIn("left_left", row["pairing"])
+        self.assertIn("two_left_three", row["pairing"])
+        # stale_right_leg 留作信息，不当「今日无合法 1+1」的原因
+        self.assertFalse(
+            any("stale_right_leg" in item for item in row["blockers"])
+        )
         self.assertTrue(
             any(
                 item == "stale_right_leg:9900016668:classified_as_left_burger:name_or_rounds_changed"
-                for item in blockers
+                for item in row["info"]
             )
         )
-        self.assertGreater(diag["dual_1plus1"]["generated"], 0)
         self.assertEqual(score_lunch.BASE_CAPS["classic_three"], 12.0)
         self.assertEqual(score_lunch.BASE_CAPS["dual_1plus1"], 16.0)
         lunch_priority = score_lunch.DEFAULT_PRIORITY_BY_PERIOD["lunch"]

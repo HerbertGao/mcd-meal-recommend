@@ -21,7 +21,13 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from mcp_contract import ContractError, load_snapshot, normalize_menu, rounds_of
+from mcp_contract import (
+    ContractError,
+    load_snapshot,
+    normalize_menu,
+    rounds_of,
+    tag_is_real_new,
+)
 from profile_lib import SCRIPT_DIR, apply_prefs_file, load_profile, resolve_profile_path
 
 DRINK_RE = re.compile(r"(可乐|雪碧|芬达|汽水|橙汁|豆浆|咖啡|奶茶|柠檬水|饮|茶(?!叶)|麦炫酷)", re.I)
@@ -79,6 +85,115 @@ def load(p: Path) -> Any:
 
 def ice_mod(ice_key: str = "0-0", ice_code: str = "200002") -> Dict[str, Any]:
     return {"values": [{"code": ice_code, "key": ice_key, "quantity": 1}]}
+
+
+def choice_ice_mod(
+    ch: Dict[str, Any],
+    ice_key: str = "0-0",
+    ice_code: str = "200002",
+) -> Optional[Dict[str, Any]]:
+    """只有该选项真有对应冰档时才返回 modification；否则返回 None。
+
+    认 detail 里 supportModify=true 且 modification 值里存在 selectedKey==ice_key
+    的档（ice_key=0-0 时另认 name=去冰）。苹果橙子热饮等 supportModify=false、
+    或像热鲜萃咖啡那样只有糖/奶档的饮品，不得打 0-0，也不得写「去冰」。
+    """
+    raw = ch.get("raw") if isinstance(ch.get("raw"), dict) else ch
+    if not isinstance(raw, dict) or not raw.get("supportModify"):
+        return None
+    for group in (raw.get("modification") or {}).get("items") or []:
+        for v in group.get("values") or []:
+            if str(v.get("code")) != str(ice_code):
+                continue
+            if str(v.get("selectedKey")) == str(ice_key) or (
+                str(ice_key) == "0-0" and str(v.get("name") or "") == "去冰"
+            ):
+                return {"values": [{"code": str(ice_code), "key": str(ice_key), "quantity": 1}]}
+    return None
+
+
+# 当前 expand() 上下文里的真实上新码；truncate_choices / select_drinks /
+# trim_candidates 不传 reserve 时用它给真实上新的小食/饮品留席。
+_ACTIVE_NEW_RESERVE: frozenset = frozenset()
+
+
+def _reserve_set(reserve: Optional[Sequence[str]]) -> set:
+    if reserve is None:
+        return set(_ACTIVE_NEW_RESERVE)
+    return {str(x) for x in reserve if x}
+
+
+def real_new_codes(menu: Dict[str, Any], prefs: Optional[Dict[str, Any]] = None) -> set:
+    """菜单上带真实上新标签的商品码（严格标签，见 mcp_contract.tag_is_real_new）。
+
+    直接扫 categories 的每一次出现：同一商品可能在不同分类带不同标签
+    （如苹果橙子热饮在冷饮分类无「上新」、在另一分类带「上新」），
+    不能按首次出现去重后漏掉。
+    """
+    rx = None
+    raw = str((prefs or {}).get("newTagRegex") or "")
+    if raw:
+        try:
+            rx = re.compile(raw, re.I)
+        except re.error:
+            rx = None
+    out = set()
+    for cat in (menu or {}).get("categories") or []:
+        if not isinstance(cat, dict):
+            continue
+        for m in cat.get("meals") or cat.get("products") or []:
+            if not isinstance(m, dict):
+                continue
+            code = str(m.get("code") or m.get("productCode") or "")
+            if code and any(tag_is_real_new(t, rx) for t in (m.get("tags") or [])):
+                out.add(code)
+    idx = (menu or {}).get("mealIndex") or {}
+    if isinstance(idx, dict):
+        for code, meta in idx.items():
+            if isinstance(meta, dict) and any(
+                tag_is_real_new(t, rx) for t in (meta.get("tags") or [])
+            ):
+                out.add(str(code))
+    return out
+
+
+def real_new_diagnostics(
+    menu: Dict[str, Any],
+    details: Optional[Dict[str, Dict[str, Any]]],
+    prefs: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """真实上新商品的详情覆盖情况。
+
+    missingDetail 里的商品（如蘸酱炸鸡上新系列）没有详情，构不成
+    主食+小食或鸡+饮料的完整一餐，不能塞进 A/B/C；先吸详情，能作为现有
+    套餐的合法小食/饮品轮选项时再进池。
+    """
+    codes = sorted(real_new_codes(menu, prefs))
+    have = [c for c in codes if c in (details or {})]
+    missing = [c for c in codes if c not in (details or {})]
+    as_choice = set()
+    for det in (details or {}).values():
+        try:
+            rounds = rounds_of(det)
+        except ContractError:
+            continue
+        for rnd in rounds:
+            for ch in rnd.get("choices") or []:
+                if str(ch.get("code") or "") in missing:
+                    as_choice.add(str(ch.get("code")))
+    cannot_full_meal = [c for c in missing if c not in as_choice]
+    return {
+        "realNewCodes": codes,
+        "withDetail": have,
+        "missingDetail": cannot_full_meal,
+        "presentAsChoiceInDetails": sorted(as_choice),
+        "noProductDetailFile": missing,
+        "note": (
+            "missingDetail 仅含既无单品详情、也不是现有套餐合法小食/饮品轮选项的真实上新，"
+            "不能当作完整一餐进入 A/B/C，需等下次预热/午间拉取详情；"
+            "presentAsChoiceInDetails 里的码已作为现有套餐的合法选项进池，不要当成缺详情整餐。"
+        ),
+    }
 
 
 def yuan_to_fen(v: Any) -> int:
@@ -182,10 +297,13 @@ def truncate_choices(
     choices: Sequence[Dict[str, Any]],
     prefer: Sequence[str],
     limit: int,
+    reserve: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
     """软偏好排序后截断。偏好码只影响顺序，不当成唯一可选项。
 
     当轮次里还有非偏好项且上限 ≥ 2 时，至少留一个非偏好席位，避免 prefer 列表把整轮写死。
+    reserve（真实上新码，默认取当前 expand 上下文）里的选项必须留席：被截掉时
+    替换掉最靠后的非留席项。
     """
     ranked = sorted(list(choices or []), key=lambda c: _choice_sort_key(c, prefer))
     if limit <= 0 or len(ranked) <= limit:
@@ -196,9 +314,27 @@ def truncate_choices(
     if preferred and others and limit >= 2:
         keep_pref = min(len(preferred), limit - 1)
         picked = preferred[:keep_pref] + others[: limit - keep_pref]
-        picked.sort(key=lambda c: _choice_sort_key(c, prefer))
-        return picked
-    return ranked[:limit]
+    else:
+        picked = list(ranked[:limit])
+    reserve_set = _reserve_set(reserve)
+    if reserve_set:
+        kept = {str(c.get("code") or "") for c in picked}
+        missing = [
+            c
+            for c in ranked
+            if str(c.get("code") or "") in reserve_set and str(c.get("code") or "") not in kept
+        ]
+        for m in missing:
+            replaced = False
+            for i in range(len(picked) - 1, -1, -1):
+                if str(picked[i].get("code") or "") not in reserve_set:
+                    picked[i] = m
+                    replaced = True
+                    break
+            if not replaced and len(picked) < limit:
+                picked.append(m)
+    picked.sort(key=lambda c: _choice_sort_key(c, prefer))
+    return picked
 
 
 def _within_budget(base_fen: int, parts: Sequence[Dict[str, Any]], budget_fen: Optional[int]) -> bool:
@@ -350,15 +486,18 @@ def select_drinks(
     extra: Sequence[Dict[str, Any]],
     budget_fen: Optional[int],
     limit: int = MAX_DRINKS_PER_SELECTION,
+    reserve: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
     """从饮品轮枚举。派、薯条和主食不能占饮品槽。
 
     已识别的饮品/咖啡始终保留。偏好码里不是小食、主食的未知 SKU 也保留。
     已经识别出饮品时，不再把其余未知项当成饮品。
     一个都认不出时，丢掉小食和主食，只留不像派/薯条的项。
+    真实上新（reserve）的饮品始终留席，不被偏好列表或上限裁掉。
     """
     chs = list(choices or [])
     prefer_set = {str(x) for x in prefer if x}
+    reserve_set = _reserve_set(reserve)
     if prefer_coffee:
         chs = [c for c in chs if is_coffee_choice(c) and not _blocked_as_drink(c)]
         if not chs:
@@ -377,9 +516,17 @@ def select_drinks(
             and not _blocked_as_drink(c)
             and id(c) not in recognized_ids
         ]
+        reserved = [
+            c
+            for c in chs
+            if str(c.get("code") or "") in reserve_set
+            and not _blocked_as_drink(c)
+            and id(c) not in recognized_ids
+            and c not in preferred
+        ]
         if recognized:
-            # 已有饮品时只追加偏好里的未知码，避免把派/薯条或杂项一并收进饮品槽
-            chs = recognized + preferred
+            # 已有饮品时只追加偏好/上新里的未知码，避免把派/薯条或杂项一并收进饮品槽
+            chs = recognized + preferred + reserved
         else:
             # 一个都认不出：丢掉小食和主食，只留不像派/薯条的项（新品饮品码）
             chs = [c for c in chs if not _blocked_as_drink(c)]
@@ -390,7 +537,7 @@ def select_drinks(
         for ch in chs
         if _within_budget(base_fen, list(extra) + [ch], budget_fen)
     ]
-    return truncate_choices(fitting, prefer, limit)
+    return truncate_choices(fitting, prefer, limit, reserve=reserve_set)
 
 
 def build_round_combo(
@@ -407,28 +554,32 @@ def build_round_combo(
     drink_codes: Sequence[str],
     extra: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """按菜单轮次顺序写入 roundList。去冰只打在饮品码上。"""
+    """按菜单轮次顺序写入 roundList。去冰只打在有去冰档的饮品码上。"""
     order = {r["id"]: i for i, r in enumerate(rounds_of(det))}
     ordered = sorted(picks, key=lambda p: order.get(p[0]["id"], 99))
     drink_set = {str(c) for c in drink_codes if c}
     round_list = []
     name_bits = []
     for rnd, ch in ordered:
-        iced = str(ch.get("code") or "") in drink_set
+        mod = (
+            choice_ice_mod(ch, ice_key)
+            if str(ch.get("code") or "") in drink_set
+            else None
+        )
         round_list.append(
             {
                 "round": rnd["id"],
                 "comboItemList": [
                     combo_item(
                         ch["code"],
-                        ice_mod(ice_key) if iced else None,
+                        mod,
                         str(ch.get("name") or ""),
                     )
                 ],
             }
         )
         bit = str(ch.get("name") or ch.get("code") or "")
-        if iced:
+        if mod is not None:
             bit += "去冰"
         name_bits.append(bit)
     code_bits = [str(ch.get("code") or "") for _, ch in ordered]
@@ -510,7 +661,7 @@ def build_dual(
                         ],
                     }
                 )
-        mod = ice_mod(ice_key) if with_ice else None
+        mod = choice_ice_mod(white_ch, ice_key) if with_ice else None
         rl.append(
             {
                 "round": white["id"],
@@ -532,8 +683,9 @@ def build_dual(
         "t" if "三件套" in str(det_a.get("name")) else "x"
     )
     rk = f"{tag_left}{main_a['code']}+zl{main_b['code']}_w{side['code']}_{drink['code']}"
+    drink_bit = f"{drink['name']}去冰" if choice_ice_mod(drink, ice_key) else str(drink["name"])
     summary = (
-        f"{item_a['productName']}（{main_a['name']}+{drink['name']}去冰）+ "
+        f"{item_a['productName']}（{main_a['name']}+{drink_bit}）+ "
         f"{item_b['productName']}（{main_b['name']}+{side['name']}）≈¥{price_fen/100:.1f}"
     )
     return {
@@ -561,6 +713,7 @@ def build_dabao(
 ) -> Dict[str, Any]:
     rounds = rounds_of(det)
     r_burger, r_side, r_drink = rounds[0], rounds[1], rounds[2]
+    dmod = choice_ice_mod(drink, ice_key)
     items = [
         {
             "productCode": code,
@@ -571,14 +724,15 @@ def build_dabao(
                 {"round": r_side["id"], "comboItemList": [combo_item(side["code"], name=str(side.get("name") or ""))]},
                 {
                     "round": r_drink["id"],
-                    "comboItemList": [combo_item(drink["code"], ice_mod(ice_key), str(drink.get("name") or ""))],
+                    "comboItemList": [combo_item(drink["code"], dmod, str(drink.get("name") or ""))],
                 },
             ],
         }
     ]
     rk = f"db{code[-4:]}_{burger['code']}_{side['code']}_{drink['code']}"
+    drink_bit = f"{drink['name']}去冰" if dmod else str(drink["name"])
     summary = (
-        f"{det.get('name')}（{burger['name']}+{side['name']}+{drink['name']}去冰）≈¥{price_fen/100:.1f}"
+        f"{det.get('name')}（{burger['name']}+{side['name']}+{drink_bit}）≈¥{price_fen/100:.1f}"
     )
     return {
         "id": rk,
@@ -622,6 +776,7 @@ def build_classic_three(
             r["choices"] and any(is_mainish(c) for c in r["choices"][:3])
         ):
             r_burger = r
+    dmod = choice_ice_mod(drink, ice_key)
     items = [
         {
             "productCode": code,
@@ -632,14 +787,15 @@ def build_classic_three(
                 {"round": r_side["id"], "comboItemList": [combo_item(side["code"], name=str(side.get("name") or ""))]},
                 {
                     "round": r_drink["id"],
-                    "comboItemList": [combo_item(drink["code"], ice_mod(ice_key), str(drink.get("name") or ""))],
+                    "comboItemList": [combo_item(drink["code"], dmod, str(drink.get("name") or ""))],
                 },
             ],
         }
     ]
     rk = f"ct{code[-4:]}_{burger['code']}_{side['code']}_{drink['code']}"
+    drink_bit = f"{drink['name']}去冰" if dmod else str(drink["name"])
     summary = (
-        f"{det.get('name')}（{burger['name']}+{side['name']}+{drink['name']}去冰）≈¥{price_fen/100:.1f}"
+        f"{det.get('name')}（{burger['name']}+{side['name']}+{drink_bit}）≈¥{price_fen/100:.1f}"
     )
     return {
         "id": rk,
@@ -1563,21 +1719,25 @@ def _line_from_picks(
     round_list = []
     name_bits = []
     for rnd, ch in ordered:
-        iced = str(ch.get("code") or "") in drink_set
+        mod = (
+            choice_ice_mod(ch, ice_key)
+            if str(ch.get("code") or "") in drink_set
+            else None
+        )
         round_list.append(
             {
                 "round": rnd["id"],
                 "comboItemList": [
                     combo_item(
                         ch["code"],
-                        ice_mod(ice_key) if iced else None,
+                        mod,
                         str(ch.get("name") or ""),
                     )
                 ],
             }
         )
         bit = str(ch.get("name") or ch.get("code") or "")
-        if iced:
+        if mod is not None:
             bit += "去冰"
         name_bits.append(bit)
     product_name = str(det.get("name") or det.get("productName") or code)
@@ -1679,10 +1839,13 @@ def expand_dual_1plus1(
     budget_fen: Optional[int] = None,
     prefer_sides: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """左腿 × 右腿，以及两份 left_three。腿来自菜单发现，不是写死的商品码。
+    """左腿 × 右腿、left_burger 互配，以及两份 left_three。腿来自菜单发现，不写死商品码。
 
-    真有右腿（当前名称或小食轮次）时仍出左×右。右腿为空但有 left_three 时，
-    出两行同一三件套左腿，例如两份 9900016651。left_burger 不会自己加倍。
+    真有右腿（当前名称或小食轮次）时仍出左×右。右腿为空时：
+    - 两条不同的 left_burger 互配（A 红区主食+白区饮品，B 红区主食/蛋白+白区小食），
+      让 1+1 能带上红区里的汉堡/卷/鸡堡主食，而不是只能复制 left_three 的旧主食；
+    - 有 left_three 时，出两行同一三件套左腿，例如两份 9900016651。
+    left_burger 不会自己加倍（同一 SKU 不出两行）。
     """
     out: List[Dict[str, Any]] = []
     seen = set()
@@ -1694,6 +1857,8 @@ def expand_dual_1plus1(
 
     if legs.left and legs.right:
         _expand_dual_left_right(legs, details, menu, prefer, ice_key, budget_fen, remember)
+    elif legs.left:
+        _expand_dual_left_left(legs, details, menu, prefer, ice_key, budget_fen, remember)
     _expand_two_left_three(
         legs,
         details,
@@ -1705,6 +1870,104 @@ def expand_dual_1plus1(
         remember,
     )
     return out
+
+
+def _expand_dual_left_left(
+    legs: DualLegs,
+    details: Dict[str, Dict[str, Any]],
+    menu: Dict[str, Any],
+    prefer: List[str],
+    ice_key: str,
+    budget_fen: Optional[int],
+    remember,
+) -> None:
+    """没有专用右腿时，两条不同的 left_burger 互配成双 1+1。
+
+    A 腿：红区汉堡/卷主食 + 白区饮品（有去冰档才去冰）；
+    B 腿：红区主食或炸鸡蛋白（麦乐鸡垫底，不当主食）+ 白区非饮小食。
+    不写死今日码表：红/白区可选什么就枚举什么，主食判定沿用 is_mainish。
+    """
+    burger_lefts = [code for code in legs.left if legs.roles.get(code) == "left_burger"]
+    for left_code in burger_lefts:
+        det_a = details.get(left_code)
+        if not det_a:
+            continue
+        red_a, white_a = red_white(rounds_of(det_a))
+        mains_a = _dual_left_mains(red_a)
+        if not mains_a:
+            continue
+        for right_code in burger_lefts:
+            if right_code == left_code:
+                continue
+            det_b = details.get(right_code)
+            if not det_b:
+                continue
+            red_b, white_b = red_white(rounds_of(det_b))
+            b_mainish = [c for c in red_b["choices"] if is_mainish(c)]
+            b_protein = [
+                c
+                for c in red_b["choices"]
+                if not is_mainish(c)
+                and (is_sideish(c) or c["code"] in {"505416", "521156"})
+            ]
+            # 优先真汉堡/卷，再琵琶腿/鸡排；麦乐鸡垫底（可作配，不当主食）
+            b_protein.sort(
+                key=lambda c: (
+                    2 if c["code"] in FORBIDDEN_AS_MAIN_CODES or "麦乐鸡" in (c.get("name") or "") else 0,
+                    0 if c["code"] in {"505416", "521156"} else 1,
+                    c.get("diffFen") or 0,
+                    c["code"],
+                )
+            )
+            mains_b: List[Dict[str, Any]] = []
+            for choice in b_mainish + b_protein:
+                if choice["code"] not in {m["code"] for m in mains_b}:
+                    mains_b.append(choice)
+            mains_b = mains_b[:6]
+            sides_b = [c for c in white_b["choices"] if not is_drink(c)]
+            sides_b = sorted(
+                sides_b,
+                key=lambda c: (0 if c["code"] in NON_DRINK_WHITE else 1, c["code"]),
+            )[:5]
+            if not mains_b or not sides_b:
+                continue
+            base = price_for(left_code, menu) + price_for(right_code, menu)
+            for main_a in mains_a[:4]:
+                for main_b in mains_b[:4]:
+                    if main_a["code"] == main_b["code"]:
+                        continue
+                    for side in sides_b[:3]:
+                        drinks = select_drinks(
+                            white_a["choices"],
+                            prefer,
+                            False,
+                            base,
+                            [main_a, main_b, side],
+                            budget_fen,
+                        )
+                        for drink in drinks:
+                            price = (
+                                base
+                                + main_a["diffFen"]
+                                + main_b["diffFen"]
+                                + side["diffFen"]
+                                + drink["diffFen"]
+                            )
+                            remember(
+                                build_dual(
+                                    left_code,
+                                    det_a,
+                                    main_a,
+                                    drink,
+                                    right_code,
+                                    det_b,
+                                    main_b,
+                                    side,
+                                    price,
+                                    ice_key,
+                                ),
+                                left_code,
+                            )
 
 
 def _expand_dual_left_right(
@@ -2081,6 +2344,27 @@ def expand(
     if not fams:
         fams = resolve_families({"prefs": prefs or {}, "candidateFamilies": None})
 
+    # 真实上新码在整个 expand 期间作为 truncate/select_drinks 的留席集合
+    global _ACTIVE_NEW_RESERVE
+    prev_reserve = _ACTIVE_NEW_RESERVE
+    _ACTIVE_NEW_RESERVE = frozenset(real_new_codes(menu, prefs or {}))
+    try:
+        return _expand_all(details, menu, prefs, fams, budget_fen, prefer, ice_key, coffee_prefer, prefer_sides)
+    finally:
+        _ACTIVE_NEW_RESERVE = prev_reserve
+
+
+def _expand_all(
+    details: Dict[str, Dict[str, Any]],
+    menu: Dict[str, Any],
+    prefs: Dict[str, Any],
+    fams: List[str],
+    budget_fen: int,
+    prefer: List[str],
+    ice_key: str,
+    coffee_prefer: List[str],
+    prefer_sides: List[str],
+) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     seen = set()
 
@@ -2127,7 +2411,7 @@ def expand(
             details, menu, prefer, ice_key, int(budget_fen or 0), prefer_sides=prefer_sides
         ))
 
-    # 新品 tags：MCP 无 isNew，用菜单 categories[].meals[].tags（上新/全新…）+ prefs
+    # 真实上新 tags：MCP 无 isNew，只认严格标签（上新/新品/首发/整词全新、含「上新」）
     tag_new_candidates(out, menu, prefs or {})
     return out
 
@@ -2227,19 +2511,73 @@ def _trim_within_key(cand: Dict[str, Any]) -> Tuple[int, int, str]:
     return (bias, int(cand.get("listPriceFen") or 0), str(cand.get("rotationKey") or ""))
 
 
+def _cand_all_main_codes(cand: Dict[str, Any]) -> set:
+    """dict 候选里的全部主食码（含双 1+1 两条腿）；麦乐鸡/纯炸鸡小食不算。"""
+    out = set()
+    for item in cand.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        for rnd in item.get("roundList") or []:
+            for ci in rnd.get("comboItemList") or []:
+                ch = {
+                    "code": str(ci.get("code") or ""),
+                    "name": str(ci.get("name") or ci.get("productName") or ""),
+                }
+                if ch["code"] and is_mainish(ch):
+                    out.add(ch["code"])
+    pmc = str(cand.get("primaryMainCode") or "")
+    if pmc:
+        out.add(pmc)
+    return out
+
+
+def _trim_recency_key(
+    cand: Dict[str, Any],
+    avoid_mains: set,
+    avoid_sides: set,
+) -> Tuple[int, int, int, int, str]:
+    """桶内排序：最近几餐的主食/小食轨往后排（软降权，不是排除）。
+
+    便宜的近期主食（例如打折的旧主食）不应把未点过的主食变体挤出裁剪名额，
+    否则 select_presented 的近期主食硬规则会面对一个全是旧主食的池子。
+    主食轨看全部主食码（含 1+1 两条腿），不只看 primaryMainCode。
+    """
+    if avoid_mains:
+        main_hit = 1 if _cand_all_main_codes(cand) & avoid_mains else 0
+    else:
+        main_hit = 0
+    sides = {str(x) for x in (cand.get("sideCodes") or []) if x}
+    side_hit = 1 if sides & avoid_sides else 0
+    bias, price, rk = _trim_within_key(cand)
+    return (main_hit, side_hit, bias, price, rk)
+
+
 def trim_candidates(
     cands: Sequence[Dict[str, Any]],
     max_n: int,
     families: Sequence[str],
+    reserve_codes: Optional[Sequence[str]] = None,
+    avoid_mains: Optional[Sequence[str]] = None,
+    avoid_sides: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Cap the pool without letting one family, or one dual/mcard SKU, take every seat.
 
     Classic three still reserves a few unique mains first. The remaining seats
     round-robin across families, and within a family across deal product codes
     (dual left leg, mcard four, dabao, classic). Per-main caps stay as before.
+    真实上新（reserve_codes，默认取当前 expand 上下文）出现过的商品码，
+    裁剪后至少留几套带它的候选（优先不同主食），不再整批裁光。
+    avoid_mains / avoid_sides（最近几餐的主食/小食轨）只做桶内软降权：
+    近期主食/小食的变体往后排，未点过的变体先留席；不排除任何候选。
     """
     if max_n <= 0 or not cands:
         return []
+    avoid_main_set = {str(x) for x in (avoid_mains or []) if x}
+    avoid_side_set = {str(x) for x in (avoid_sides or []) if x}
+
+    def within_key(cand: Dict[str, Any]):
+        return _trim_recency_key(cand, avoid_main_set, avoid_side_set)
+
     fams = [str(f) for f in families]
     trimmed: List[Dict[str, Any]] = []
     seen = set()
@@ -2265,7 +2603,7 @@ def trim_candidates(
 
     classics = sorted(
         [c for c in cands if "classic_three" in set(c.get("tags") or [])],
-        key=_trim_within_key,
+        key=within_key,
     )
     reserved_mains = set()
     classic_reserved: List[Dict[str, Any]] = []
@@ -2300,7 +2638,7 @@ def trim_candidates(
     for family in ordered_fams:
         family_rows = []
         for anchor in sorted(buckets[family]):
-            family_rows.append((anchor, sorted(buckets[family][anchor], key=_trim_within_key)))
+            family_rows.append((anchor, sorted(buckets[family][anchor], key=within_key)))
         rows[family] = family_rows
         indexes[family] = [0] * len(family_rows)
         pointers[family] = 0
@@ -2334,25 +2672,65 @@ def trim_candidates(
                 break
             if take_one(family):
                 progressed = True
+
+    reserve_set = _reserve_set(reserve_codes)
+    if reserve_set:
+        def codes_of(cand: Dict[str, Any]) -> set:
+            out = {str(cand.get("primaryMainCode") or "")}
+            for field in ("sideCodes", "drinkCodes"):
+                for code in cand.get(field) or []:
+                    out.add(str(code))
+            for item in cand.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                out.add(str(item.get("productCode") or ""))
+                for rnd in item.get("roundList") or []:
+                    for ci in rnd.get("comboItemList") or []:
+                        out.add(str(ci.get("code") or ""))
+            out.discard("")
+            return out
+
+        kept_codes: set = set()
+        for cand in trimmed:
+            kept_codes |= codes_of(cand)
+        added = 0
+        for code in sorted(reserve_set):
+            if code in kept_codes or added >= 8:
+                continue
+            pool = [c for c in cands if code in codes_of(c)]
+            pool.sort(key=within_key)
+            used_mains: set = set()
+            for cand in pool:
+                if ident(cand) in seen:
+                    continue
+                main = str(cand.get("primaryMainCode") or "")
+                if main in used_mains:
+                    continue
+                push(cand)
+                used_mains.add(main)
+                kept_codes |= codes_of(cand)
+                added += 1
+                if len(used_mains) >= 2 or added >= 8:
+                    break
     return trimmed
 
 
 def tag_new_candidates(cands: List[Dict[str, Any]], menu: Dict[str, Any], prefs: Dict[str, Any]) -> None:
-    import re
-    rx_raw = prefs.get("newTagRegex") or r"(上新|全新|新升级|新品|首发)"
-    try:
-        rx = re.compile(str(rx_raw), re.I)
-    except re.error:
-        rx = re.compile(r"(上新|全新|新升级|新品|首发)", re.I)
+    """给含真实上新商品的候选打 new 标签。
+
+    只认严格标签（mcp_contract.tag_is_real_new）：整词 上新/新品/首发/全新，
+    或标签包含「上新」。「全新升级」「新升级」「全新海陆双全来袭」不再打 new。
+    """
+    rx = None
+    rx_raw = str(prefs.get("newTagRegex") or "")
+    if rx_raw:
+        try:
+            rx = re.compile(rx_raw, re.I)
+        except re.error:
+            rx = None
     new_codes = set(str(x) for x in (prefs.get("newProductCodes") or []) if x)
     new_codes |= set(str(x) for x in (prefs.get("newMainCodes") or []) if x)
-    for cat in (menu or {}).get("categories") or []:
-        for m in cat.get("meals") or []:
-            tags = [str(t) for t in (m.get("tags") or [])]
-            if rx.search(" ".join(tags)):
-                code = str(m.get("code") or "")
-                if code:
-                    new_codes.add(code)
+    new_codes |= real_new_codes(menu, prefs)
     if not new_codes:
         return
     for c in cands:
@@ -2467,8 +2845,33 @@ def explain_families(
                     pairs.append(entry)
             row["pairs"] = pairs
             if not legs.left or not legs.right:
-                blockers.append("no_discovered_legs")
-            blockers.extend(stale_right_leg_diagnostics(menu, details, legs))
+                # 右腿为空但 left×left 互配 / two_left_three 已出候选时，这不是失败：
+                # 写明实际配对方式和生成数，stale_right_leg 降为信息，不当 blocker。
+                dual_cands = [c for c in cands if _is_dual_candidate(c)]
+                left_set = set(legs.left)
+                pairing: List[str] = []
+                if any(
+                    len({str(i.get("productCode") or "") for i in (c.get("items") or [])})
+                    == 2
+                    and {str(i.get("productCode") or "") for i in (c.get("items") or [])}
+                    <= left_set
+                    for c in dual_cands
+                ):
+                    pairing.append("left_left")
+                if any("two_left_three" in set(c.get("tags") or []) for c in dual_cands):
+                    pairing.append("two_left_three")
+                if int(row["generated"]) > 0 and pairing:
+                    row["pairing"] = pairing
+                    info = row.setdefault("info", [])
+                    info.append(
+                        f"no right leg; {row['generated']} dual candidates generated via {'+'.join(pairing)}"
+                    )
+                    info.extend(stale_right_leg_diagnostics(menu, details, legs))
+                else:
+                    blockers.append("no_discovered_legs")
+                    blockers.extend(stale_right_leg_diagnostics(menu, details, legs))
+            else:
+                blockers.extend(stale_right_leg_diagnostics(menu, details, legs))
 
         elif family == "mcard_four":
             codes = discover_mcard_four_codes(menu, details)
@@ -2598,7 +3001,22 @@ def main() -> int:
     except ContractError as exc:
         raise SystemExit(f"input contract error: {exc}") from exc
 
-    trimmed = trim_candidates(cands, int(args.max), families)
+    reserve_codes = real_new_codes(menu, base.get("prefs") or {})
+    try:
+        import score_lunch as _sl
+
+        avoid_mains = sorted(_sl.recent_main_codes(base))
+        avoid_sides = sorted(_sl.recent_side_codes(base))
+    except Exception:
+        avoid_mains, avoid_sides = [], []
+    trimmed = trim_candidates(
+        cands,
+        int(args.max),
+        families,
+        reserve_codes=reserve_codes,
+        avoid_mains=avoid_mains,
+        avoid_sides=avoid_sides,
+    )
     diagnostics = explain_families(
         details,
         menu,
@@ -2648,6 +3066,7 @@ def main() -> int:
                     for family, row in diagnostics.items()
                     if row["blockers"]
                 },
+                "realNewCodes": sorted(reserve_codes),
                 "output": str(out_path),
             },
             ensure_ascii=False,

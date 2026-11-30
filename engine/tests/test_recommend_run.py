@@ -57,10 +57,16 @@ class PresentCountTest(unittest.TestCase):
             passed.append(c)
         ranked = sorted(passed, key=lambda c: (-c.score, c.price_fen, c.rotation_key))
         presented = score_lunch.select_presented(ranked, req, seed=7)
-        self.assertGreaterEqual(len(presented), 2)
+        # 硬约束改版：这个 fallback 池全是双 1+1，双 1+1 最多占 1 席，
+        # 宁可少给也不让同一家族/主食占满三席。
+        self.assertGreaterEqual(len(presented), 1)
         self.assertEqual(presented[0].rotation_key, ranked[0].rotation_key)
         keys = [c.rotation_key for c in presented]
         self.assertEqual(len(keys), len(set(keys)))
+        mains = [m for c in presented for m in score_lunch.all_main_codes(c)]
+        self.assertEqual(len(mains), len(set(mains)))
+        diags = req.get("_presentedDiagnostics") or {}
+        self.assertEqual(diags.get("dualSeat"), ranked[0].rotation_key)
         if len(ranked) >= 3:
             self.assertNotEqual(keys, [c.rotation_key for c in ranked[:3]])
 
