@@ -449,6 +449,191 @@ class RunNoonPipelineTest(unittest.TestCase):
             self.assertEqual(body.get("pending"), str(pending_path))
             self.assertNotIn("pendingWriteRefused", body)
 
+    def _menu_with_new_single(self, menu: dict, *, code: str = "8800100001") -> dict:
+        out = deepcopy(menu)
+        out.setdefault("mealIndex", {})[code] = {"name": "蘸酱炸鸡上新单品", "currentPrice": "12.00"}
+        out["categories"].insert(
+            0,
+            {
+                "name": "小食",
+                "meals": [
+                    {
+                        "code": code,
+                        "name": "蘸酱炸鸡上新单品",
+                        "currentPrice": "12.00",
+                        "tags": ["蘸酱炸鸡上新"],
+                    }
+                ],
+            },
+        )
+        return out
+
+    def _write_empty_single_detail(self, path: Path, code: str, name: str) -> None:
+        payload = {
+            "success": True,
+            "data": {"code": code, "name": name, "image": "", "rounds": []},
+            "datetime": "2026-11-30T11:50:00+08:00",
+            "traceId": "detail-empty-single",
+        }
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    def test_empty_rounds_single_not_blocking_after_details_raw(self):
+        menu = load(EXAMPLES / "fixtures" / "menu.json")
+        new_code = "8800100001"
+        menu_with_new = self._menu_with_new_single(menu)
+        other = deepcopy(menu_with_new)
+        other["categories"][1]["meals"][0]["currentPrice"] = "99.00"
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            prewarm = self._seed_prewarm(base, wrap_menu(menu))
+            noon_path = base / "noon.json"
+            noon_path.write_text(json.dumps(wrap_menu(other, trace="t-empty-single")), encoding="utf-8")
+            out = base / "noon-out"
+            proc_miss = subprocess.run(
+                [
+                    sys.executable,
+                    str(ENGINE / "recommend_run.py"),
+                    "run-noon",
+                    "--profile",
+                    "lunch",
+                    "--query-meals-raw",
+                    str(noon_path),
+                    "--seed",
+                    "20261130",
+                    "--cache-root",
+                    str(base / "cache2"),
+                    "--prewarm-dir",
+                    str(prewarm),
+                    "--out-dir",
+                    str(out),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=str(ENGINE),
+            )
+            self.assertEqual(proc_miss.returncode, 1, proc_miss.stdout + proc_miss.stderr)
+            needed = load(out / "needed-details.json").get("productCodes") or []
+            self.assertIn(new_code, needed)
+            raw_dir = base / "detail-raw"
+            raw_dir.mkdir()
+            fixtures = EXAMPLES / "fixtures" / "meal-details"
+            for code in needed:
+                if code == new_code:
+                    self._write_empty_single_detail(raw_dir / f"{code}.json", code, "蘸酱炸鸡上新单品")
+                else:
+                    src = fixtures / f"{code}.json"
+                    self.assertTrue(src.is_file(), f"missing fixture for {code}")
+                    (raw_dir / f"{code}.json").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+            proc_ok = subprocess.run(
+                [
+                    sys.executable,
+                    str(ENGINE / "recommend_run.py"),
+                    "run-noon",
+                    "--profile",
+                    "lunch",
+                    "--query-meals-raw",
+                    str(noon_path),
+                    "--seed",
+                    "20261130",
+                    "--cache-root",
+                    str(base / "cache2"),
+                    "--prewarm-dir",
+                    str(prewarm),
+                    "--out-dir",
+                    str(out),
+                    "--details-raw-dir",
+                    str(raw_dir),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=str(ENGINE),
+            )
+            self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr + proc_ok.stdout)
+            body = json.loads(proc_ok.stdout.strip().splitlines()[-1])
+            self.assertEqual(body["status"], "ok")
+            self.assertFalse((out / f"{new_code}.json").exists())
+            self.assertTrue((out / "score.json").is_file())
+
+    def test_unfetched_code_still_need_details_with_raw_dir(self):
+        menu = load(EXAMPLES / "fixtures" / "menu.json")
+        new_code = "8800100002"
+        menu_with_new = self._menu_with_new_single(menu, code=new_code)
+        other = deepcopy(menu_with_new)
+        other["categories"][1]["meals"][0]["currentPrice"] = "99.00"
+        unfetched = "9900016655"
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            prewarm = self._seed_prewarm(base, wrap_menu(menu))
+            noon_path = base / "noon.json"
+            noon_path.write_text(json.dumps(wrap_menu(other, trace="t-unfetched")), encoding="utf-8")
+            out = base / "noon-out"
+            proc0 = subprocess.run(
+                [
+                    sys.executable,
+                    str(ENGINE / "recommend_run.py"),
+                    "run-noon",
+                    "--profile",
+                    "lunch",
+                    "--query-meals-raw",
+                    str(noon_path),
+                    "--seed",
+                    "20261130",
+                    "--cache-root",
+                    str(base / "cache2"),
+                    "--prewarm-dir",
+                    str(prewarm),
+                    "--out-dir",
+                    str(out),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=str(ENGINE),
+            )
+            self.assertEqual(proc0.returncode, 1, proc0.stdout + proc0.stderr)
+            needed = load(out / "needed-details.json").get("productCodes") or []
+            self.assertIn(unfetched, needed)
+            self.assertIn(new_code, needed)
+            raw_dir = base / "detail-raw"
+            raw_dir.mkdir()
+            fixtures = EXAMPLES / "fixtures" / "meal-details"
+            for code in needed:
+                if code == unfetched:
+                    continue
+                if code == new_code:
+                    self._write_empty_single_detail(raw_dir / f"{code}.json", code, "蘸酱炸鸡上新单品")
+                else:
+                    src = fixtures / f"{code}.json"
+                    (raw_dir / f"{code}.json").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(ENGINE / "recommend_run.py"),
+                    "run-noon",
+                    "--profile",
+                    "lunch",
+                    "--query-meals-raw",
+                    str(noon_path),
+                    "--seed",
+                    "20261130",
+                    "--cache-root",
+                    str(base / "cache2"),
+                    "--prewarm-dir",
+                    str(prewarm),
+                    "--out-dir",
+                    str(out),
+                    "--details-raw-dir",
+                    str(raw_dir),
+                ],
+                capture_output=True,
+                text=True,
+                cwd=str(ENGINE),
+            )
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            body = json.loads(proc.stdout.strip().splitlines()[-1])
+            self.assertEqual(body["status"], "need_details")
+            self.assertIn(unfetched, body.get("productCodes") or [])
+            self.assertNotIn(new_code, body.get("productCodes") or [])
+
     def test_write_pending_generic_other_day_refused(self):
         payload = {"generatedAt": "2026-11-28T12:00:00+08:00", "seed": 20261128}
         with tempfile.TemporaryDirectory() as tmp:
