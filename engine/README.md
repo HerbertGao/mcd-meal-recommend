@@ -161,6 +161,7 @@ python3 recommend_run.py run-noon --profile lunch \
   --timing-log runs/timings/lunch-20261130.jsonl \
   --write-pending runs/noon/2026-11-30/pending-lunch-recommend-20261130.json
 # 指纹未命中：退出 1 + productCodes → MCP 补详情 → 重跑并加 --details-raw-dir <dir>
+# 上新单品详情可为 rounds:[]；ingest 不落盘，run-noon 在 raw 已拉取时不再因该码 need_details
 # 换套重跑：加 --swap（仍可读同一 --exposure-path）
 # 发卡片一律读 estimateCard；pending 仅当 stdout 有 pending 且无 pendingWriteRefused
 ```

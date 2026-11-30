@@ -541,8 +541,70 @@ def cmd_merge_quotes(args: argparse.Namespace) -> int:
     return 0
 
 
+def _detail_payload_from_raw(path: Path) -> Tuple[Optional[Any], Optional[str]]:
+    if not path.is_file():
+        return None, "missing"
+    try:
+        raw = _load_json(path)
+    except (OSError, ValueError) as exc:
+        return None, f"unreadable:{exc}"
+    detail = unwrap_mcp_envelope(raw)
+    if not isinstance(detail, dict):
+        return None, "not_object"
+    return detail, None
+
+
+def detail_is_fetched_single_empty_rounds(detail: Mapping[str, Any]) -> bool:
+    """MCP single-SKU meal detail: envelope ok but combo rounds are intentionally empty."""
+    rounds = detail.get("rounds")
+    if rounds is None:
+        rounds = detail.get("roundList")
+    if rounds is None:
+        return False
+    return isinstance(rounds, list) and len(rounds) == 0
+
+
+def missing_detail_codes(
+    details_dir: Path,
+    codes: Sequence[str],
+    *,
+    raw_dir: Optional[Path] = None,
+) -> List[str]:
+    """Codes still required for run-noon: on-disk combo details, or unfetched / unusable raw.
+
+    When ``raw_dir`` is set (``--details-raw-dir``), a fetched 上新 single whose detail
+  has ``rounds: []`` satisfies the need without writing a combo-shaped file into
+    ``details_dir``. Other malformed raw payloads remain missing (never silent skip).
+    """
+    missing: List[str] = []
+    for code in codes:
+        if (details_dir / f"{code}.json").is_file():
+            continue
+        if raw_dir is None:
+            missing.append(code)
+            continue
+        raw_path = raw_dir / f"{code}.json"
+        detail, err = _detail_payload_from_raw(raw_path)
+        if err == "missing":
+            missing.append(code)
+            continue
+        if err or not isinstance(detail, dict):
+            missing.append(code)
+            continue
+        if detail_is_fetched_single_empty_rounds(detail):
+            continue
+        try:
+            rounds_of(detail, path=str(raw_path))
+        except ContractError:
+            missing.append(code)
+            continue
+        # Combo detail in raw but absent on disk (ingest not run or failed).
+        missing.append(code)
+    return missing
+
+
 def _detail_codes_on_disk(directory: Path, codes: Sequence[str]) -> List[str]:
-    return [code for code in codes if not (directory / f"{code}.json").is_file()]
+    return missing_detail_codes(directory, codes)
 
 
 def _estimate_presented_row(row: Mapping[str, Any]) -> Dict[str, Any]:
@@ -744,17 +806,27 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
     details_dir = prewarm_dir
     missing: List[str] = []
 
+    details_raw_dir = str(getattr(args, "details_raw_dir", "") or "").strip()
+    raw_details_dir = Path(details_raw_dir) if details_raw_dir else None
+
     if check_status == "hit":
         details_dir = prewarm_dir
-        missing = _detail_codes_on_disk(details_dir, list(check.get("productCodes") or needed_all))
+        missing = missing_detail_codes(
+            details_dir,
+            list(check.get("productCodes") or needed_all),
+            raw_dir=raw_details_dir,
+        )
     elif check_status == "topup":
         details_dir = prewarm_dir
-        missing = list(check.get("missingProductCodes") or [])
+        missing = missing_detail_codes(
+            details_dir,
+            list(check.get("missingProductCodes") or []),
+            raw_dir=raw_details_dir,
+        )
     else:
         details_dir = out_dir
-        missing = list(needed_all)
+        missing = missing_detail_codes(details_dir, needed_all, raw_dir=raw_details_dir)
 
-    details_raw_dir = str(getattr(args, "details_raw_dir", "") or "").strip()
     if missing and details_raw_dir:
         ingest_det = argparse.Namespace(
             profile=args.profile,
@@ -782,7 +854,8 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
             return 2
         if check_status == "fallback":
             details_dir = Path(ingest_det.out_dir)
-        missing = _detail_codes_on_disk(details_dir, needed_all if check_status == "fallback" else missing)
+        pool = needed_all if check_status == "fallback" else missing
+        missing = missing_detail_codes(details_dir, pool, raw_dir=raw_details_dir)
 
     if missing:
         body = {
