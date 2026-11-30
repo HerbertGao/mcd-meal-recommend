@@ -304,15 +304,17 @@ def _build_request(
     details_dir: Path,
     exposure_path: Optional[str],
     history_path: Optional[str] = None,
-    *,
-    run_seed: Optional[int] = None,
     as_of: Optional[str] = None,
+    seed: Any = None,
 ) -> Dict[str, Any]:
     req = load_profile_request(profile)
+    if as_of:
+        req["asOf"] = str(as_of)[:10]
+    if seed is not None:
+        req["seed"] = seed
     if history_path:
         # 只读覆盖历史来源（如回放时指向别处的 lunch.json），不写回
         score_lunch.apply_history_file(req, history_path)
-    score_lunch.materialize_history_anchor(req, seed=run_seed, as_of=as_of)
     menu = normalize_menu(load_snapshot(menu_path), path=str(menu_path))
     details = _load_details_dir(details_dir)
     families = resolve_families(req)
@@ -363,8 +365,8 @@ def cmd_build_score_calc(args: argparse.Namespace) -> int:
         Path(args.details_dir),
         args.exposure_path,
         history_path=str(getattr(args, "history_file", "") or "") or None,
-        run_seed=seed,
         as_of=as_of,
+        seed=seed,
     )
     warnings: List[str] = []
     passed: List[score_lunch.ScoredCandidate] = []
@@ -657,9 +659,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     bsc.add_argument(
         "--as-of",
+        dest="as_of",
         default="",
-        metavar="YYYY-MM-DD",
-        help="history-window calendar anchor for replay (else YYYY-MM-DD seed or Asia/Shanghai today)",
+        help="request/run date YYYY-MM-DD for the history window; default: calendar --seed, else reservationDate, else Asia/Shanghai today",
     )
     bsc.add_argument("--out-dir", required=True)
 

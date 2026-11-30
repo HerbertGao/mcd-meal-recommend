@@ -978,6 +978,59 @@ if __name__ == "__main__":
     unittest.main()
 
 
+
+class RequestAsOfDateTest(unittest.TestCase):
+    def test_as_of_keeps_window_when_calendar_moves(self):
+        from datetime import date as date_cls
+
+        import score_lunch as sl
+
+        track = [
+            {"code": "1450", "at": "2026-11-19T12:00:00+08:00", "rotationKey": "a"},
+            {"code": "522032", "at": "2026-11-24T12:00:00+08:00", "rotationKey": "b"},
+            {"code": "999999", "at": "2026-11-30T12:00:00+08:00", "rotationKey": "c"},
+        ]
+        base = {
+            "historyWindowPicks": 5,
+            "historyWindowDays": 14,
+            "history": [],
+            "historyTracks": {"mains": track},
+        }
+        self.assertEqual(sl.request_as_of_date({"asOf": "2026-11-30"}), date_cls(2026, 11, 30))
+        self.assertEqual(sl.request_as_of_date({"seed": 20261130}), date_cls(2026, 11, 30))
+        self.assertEqual(sl.request_as_of_date({"seed": "2026-11-30"}), date_cls(2026, 11, 30))
+        self.assertIsNone(sl._seed_as_calendar_date(42))
+
+        noon = {c for c, _ in sl.recent_track_codes({**base, "asOf": "2026-11-30"}, "mains")}
+        later = {c for c, _ in sl.recent_track_codes({**base, "asOf": "2026-12-20"}, "mains")}
+        self.assertEqual(noon, {"1450", "522032", "999999"})
+        # 12-20 回放不得仍用机器日历；11-19/11-24 超出 14+7，只剩 11-30 在 grace 内
+        self.assertEqual(later, {"999999"})
+
+        keys_noon = sl.recent_rotation_keys(
+            {
+                "historyWindowDays": 14,
+                "asOf": "2026-11-30",
+                "history": [
+                    {"date": "2026-11-24", "rotationKey": "keep"},
+                    {"date": "2026-10-01", "rotationKey": "drop"},
+                ],
+            }
+        )
+        self.assertEqual(keys_noon, {"keep"})
+        keys_later = sl.recent_rotation_keys(
+            {
+                "historyWindowDays": 14,
+                "asOf": "2026-12-20",
+                "history": [
+                    {"date": "2026-11-24", "rotationKey": "keep"},
+                    {"date": "2026-10-01", "rotationKey": "drop"},
+                ],
+            }
+        )
+        self.assertEqual(keys_later, set())
+
+
 class RealNewMissingDetailTest(unittest.TestCase):
     def test_missing_detail_excludes_codes_already_in_combo_choices(self):
         import build_candidates as bc

@@ -519,7 +519,7 @@ def recent_rotation_keys(req: Dict[str, Any]) -> set:
     hist = req.get("history") or []
     if window <= 0 or not hist:
         return set()
-    today = history_anchor_date(req)
+    today = request_as_of_date(req)
     keys = set()
     for h in hist:
         try:
@@ -711,69 +711,44 @@ def _parse_at_date(raw: str) -> Optional[date]:
         return None
 
 
-def _seed_looks_like_yyyymmdd(seed: int) -> bool:
-    if seed < 10000101 or seed > 99991231:
-        return False
-    y, m, d = seed // 10000, (seed // 100) % 100, seed % 100
-    try:
-        date(y, m, d)
-        return True
-    except ValueError:
-        return False
+def _seed_as_calendar_date(seed: Any) -> Optional[date]:
+    """YYYYMMDD / YYYY-MM-DD run seed is the request day; arbitrary RNG ints are not."""
+    if seed is None or isinstance(seed, bool):
+        return None
+    if isinstance(seed, int):
+        if 19700101 <= seed <= 21001231:
+            s = f"{seed:08d}"
+            try:
+                return date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+            except ValueError:
+                return None
+        return None
+    s = str(seed).strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return _parse_at_date(s)
+    if re.fullmatch(r"\d{8}", s):
+        return _seed_as_calendar_date(int(s))
+    return None
 
 
-def shanghai_today() -> date:
-    try:
-        from zoneinfo import ZoneInfo
+def request_as_of_date(req: Optional[Dict[str, Any]] = None) -> date:
+    """History window anchor = request/run date, not the machine calendar.
 
-        return datetime.now(ZoneInfo("Asia/Shanghai")).date()
-    except Exception:
-        return date.today()
-
-
-def history_anchor_date(req: Dict[str, Any], *, seed: Optional[int] = None) -> date:
-    """Calendar anchor for history windows (replay / CLI), not machine-local midnight."""
-    for key in ("asOf", "as_of"):
-        raw = req.get(key)
-        if raw not in (None, ""):
-            parsed = _parse_at_date(str(raw))
-            if parsed is not None:
-                return parsed
-    res = str(req.get("reservationDate") or "").strip()
-    if res:
-        parsed = _parse_at_date(res)
-        if parsed is not None:
-            return parsed
-    if seed is not None and _seed_looks_like_yyyymmdd(seed):
-        y, m, d = seed // 10000, (seed // 100) % 100, seed % 100
-        return date(y, m, d)
-    run_seed = req.get("runSeed")
-    if run_seed is not None:
-        try:
-            rs = int(run_seed)
-        except (TypeError, ValueError):
-            rs = None
-        if rs is not None and _seed_looks_like_yyyymmdd(rs):
-            y, m, d = rs // 10000, (rs // 100) % 100, rs % 100
-            return date(y, m, d)
-    return shanghai_today()
-
-
-def materialize_history_anchor(
-    req: Dict[str, Any],
-    *,
-    seed: Optional[int] = None,
-    as_of: Optional[str] = None,
-) -> None:
-    """Persist explicit anchor on the request for downstream scoring / trim."""
-    if as_of not in (None, ""):
-        req["asOf"] = str(as_of).strip()
-        return
-    if req.get("asOf") not in (None, "") or req.get("as_of") not in (None, ""):
-        return
-    if seed is not None and _seed_looks_like_yyyymmdd(seed):
-        y, m, d = seed // 10000, (seed // 100) % 100, seed % 100
-        req["asOf"] = date(y, m, d).isoformat()
+    Order: explicit asOf/as_of/requestDate/runDate → reservationDate →
+    YYYYMMDD/--seed if it is a calendar date → Asia/Shanghai today.
+    """
+    req = req or {}
+    for key in ("asOf", "as_of", "requestDate", "runDate"):
+        d = _parse_at_date(str(req.get(key) or ""))
+        if d:
+            return d
+    d = _parse_at_date(str(req.get("reservationDate") or ""))
+    if d:
+        return d
+    d = _seed_as_calendar_date(req.get("seed"))
+    if d:
+        return d
+    return datetime.now(CST).date()
 
 
 def recent_track_codes(
@@ -794,7 +769,7 @@ def recent_track_codes(
     track = _track_from_req(req, track_key)
     if picks_n <= 0 or not track:
         return []
-    today = history_anchor_date(req)
+    today = request_as_of_date(req)
 
     def meal_key(h: Dict[str, Any]) -> Tuple[str, str, str]:
         return (
@@ -2512,12 +2487,6 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Pretty-print stdout JSON",
     )
-    p.add_argument(
-        "--as-of",
-        default=None,
-        metavar="YYYY-MM-DD",
-        help="History-window calendar anchor (replay); default Asia/Shanghai today",
-    )
     return p.parse_args(argv)
 
 
@@ -2579,8 +2548,6 @@ def resolve_request(args: argparse.Namespace) -> Dict[str, Any]:
     # default window picks; historyWindowDays 是最长回看，不是清窗开关
     req.setdefault("historyWindowPicks", 5)
     req.setdefault("historyWindowDays", 14)
-    if getattr(args, "as_of", None):
-        req["asOf"] = str(args.as_of).strip()
     return req
 
 
@@ -2728,7 +2695,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # record_pick already refreshed req in-memory after previous round.
         if args.record_pick or args.history_file or req.get("historyPath"):
             apply_history_file(req, args.history_file or req.get("historyPath"))
-        materialize_history_anchor(req, seed=seed, as_of=getattr(args, "as_of", None))
         try:
             resp, rank_dump = run(req, seed=seed)
         except ContractError as exc:

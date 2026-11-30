@@ -292,31 +292,6 @@ class OfflineContractTest(unittest.TestCase):
         }
         self.assertEqual(score_lunch.recent_track_codes(request, "mains"), [])
 
-    def test_history_window_uses_as_of_not_machine_today(self):
-        """Replaying 2026-11-30 must not widen/narrow last-N vs a later calendar day."""
-        from datetime import date
-        from unittest import mock
-
-        request = {
-            "historyWindowPicks": 1,
-            "historyWindowDays": 2,
-            "historyTracks": {
-                "mains": [{"code": "1450", "at": "2026-11-25T12:00:00+08:00"}],
-            },
-        }
-        request["asOf"] = "2026-11-30"
-        self.assertEqual(score_lunch.recent_track_codes(request, "mains"), [("1450", 0)])
-        no_anchor = {k: v for k, v in request.items() if k != "asOf"}
-        with mock.patch.object(score_lunch, "shanghai_today", return_value=date(2026, 12, 15)):
-            self.assertEqual(score_lunch.recent_track_codes(no_anchor, "mains"), [])
-
-    def test_materialize_history_anchor_from_yyyymmdd_seed(self):
-        req: dict = {}
-        score_lunch.materialize_history_anchor(req, seed=20261130)
-        self.assertEqual(req.get("asOf"), "2026-11-30")
-        score_lunch.materialize_history_anchor(req, seed=1)
-        self.assertEqual(req.get("asOf"), "2026-11-30")
-
     def test_real_menu_meals_field_is_accepted(self):
         from mcp_contract import normalize_menu
 
