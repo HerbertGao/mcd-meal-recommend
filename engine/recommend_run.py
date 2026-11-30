@@ -2,7 +2,8 @@
 """Offline lunch recommend run orchestration (no MCP calls).
 
 Ingests MCP tool results from caller-written files, chains build/score/calc-request
-generation, checks prewarm fingerprints, and merges calculate-price snapshots.
+generation, checks prewarm fingerprints, merges calculate-price snapshots, and
+offers ``run-noon`` to execute ingest → check → build → 估价 card in one process.
 """
 
 from __future__ import annotations
@@ -18,8 +19,10 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import build_candidates as bc
 import combo_edit
+import quote_state
 import score_lunch
 from build_candidates import resolve_families
+from stage_timer import StageTimer
 from mcp_cache import KIND_DETAIL, KIND_MENU, CacheKey, SnapshotCache, stable_menu_fingerprint
 from mcp_contract import ContractError, load_snapshot, normalize_menu, rounds_of
 from profile_lib import SCRIPT_DIR, load_profile, profile_to_request
@@ -27,6 +30,7 @@ from profile_lib import SCRIPT_DIR, load_profile, profile_to_request
 CST = timezone(timedelta(hours=8))
 PRESENT_LABELS = ("A", "B", "C", "D", "E")
 PREWARM_ARTIFACT_JSON = frozenset({"manifest.json", "needed-details.json", "menu-slim.json"})
+GENERIC_PENDING_BASENAMES = frozenset({"pending-lunch-recommend.json", "pending-lunch.json"})
 
 
 def _load_json(path: Path) -> Any:
@@ -246,6 +250,38 @@ def _prewarm_manifest(prewarm_dir: Path) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
+def evaluate_prewarm_match(prewarm_dir: Path, noon_menu: Mapping[str, Any]) -> Dict[str, Any]:
+    """Compare noon slim menu with prewarm manifest; no MCP."""
+    noon_fp = stable_menu_fingerprint(dict(noon_menu))
+    manifest = _prewarm_manifest(prewarm_dir)
+    if not manifest:
+        return {"status": "fallback", "reason": "no_prewarm_manifest", "menuFingerprint": noon_fp}
+    prewarm_fp = str(manifest.get("menuFingerprint") or "")
+    if not prewarm_fp or prewarm_fp != noon_fp:
+        return {
+            "status": "fallback",
+            "reason": "fingerprint_mismatch",
+            "menuFingerprint": noon_fp,
+            "prewarmFingerprint": prewarm_fp,
+        }
+    needed_path = prewarm_dir / "needed-details.json"
+    needed: List[str] = []
+    if needed_path.is_file():
+        doc = _load_json(needed_path)
+        needed = list(doc.get("productCodes") or [])
+    elif manifest.get("neededDetails"):
+        needed = list(manifest.get("neededDetails") or [])
+    missing = [code for code in needed if not (prewarm_dir / f"{code}.json").is_file()]
+    if missing:
+        return {
+            "status": "topup",
+            "menuFingerprint": noon_fp,
+            "missingProductCodes": missing,
+            "productCodes": needed,
+        }
+    return {"status": "hit", "menuFingerprint": noon_fp, "productCodes": needed}
+
+
 def cmd_check_menu(args: argparse.Namespace) -> int:
     raw = unwrap_mcp_envelope(_load_json(Path(args.raw)))
     try:
@@ -253,35 +289,16 @@ def cmd_check_menu(args: argparse.Namespace) -> int:
     except ContractError as exc:
         print(json.dumps({"status": "unusable", "reason": str(exc)}, ensure_ascii=False))
         return 2
-    noon_fp = stable_menu_fingerprint(noon_menu)
-    prewarm_dir = Path(args.prewarm_dir)
-    manifest = _prewarm_manifest(prewarm_dir)
-    if not manifest:
-        print(json.dumps({"status": "fallback", "reason": "no_prewarm_manifest"}, ensure_ascii=False))
+    body = evaluate_prewarm_match(Path(args.prewarm_dir), noon_menu)
+    status = str(body.get("status") or "")
+    print(json.dumps(body, ensure_ascii=False))
+    if status == "unusable":
         return 2
-    prewarm_fp = str(manifest.get("menuFingerprint") or "")
-    if not prewarm_fp or prewarm_fp != noon_fp:
-        print(
-            json.dumps(
-                {"status": "fallback", "reason": "fingerprint_mismatch", "noon": noon_fp, "prewarm": prewarm_fp},
-                ensure_ascii=False,
-            )
-        )
-        return 2
-    needed_path = prewarm_dir / "needed-details.json"
-    needed = []
-    if needed_path.is_file():
-        doc = _load_json(needed_path)
-        needed = list(doc.get("productCodes") or [])
-    elif manifest.get("neededDetails"):
-        needed = list(manifest.get("neededDetails") or [])
-    details_dir = prewarm_dir
-    missing = [code for code in needed if not (details_dir / f"{code}.json").is_file()]
-    if missing:
-        print(json.dumps({"status": "topup", "missingProductCodes": missing, "menuFingerprint": noon_fp}, ensure_ascii=False))
+    if status == "hit":
+        return 0
+    if status == "topup":
         return 1
-    print(json.dumps({"status": "hit", "menuFingerprint": noon_fp}, ensure_ascii=False))
-    return 0
+    return 2
 
 
 def _load_details_dir(path: Path) -> Dict[str, Any]:
@@ -524,6 +541,337 @@ def cmd_merge_quotes(args: argparse.Namespace) -> int:
     return 0
 
 
+def _detail_codes_on_disk(directory: Path, codes: Sequence[str]) -> List[str]:
+    return [code for code in codes if not (directory / f"{code}.json").is_file()]
+
+
+def _estimate_presented_row(row: Mapping[str, Any]) -> Dict[str, Any]:
+    """Force 估价 card fields; keep presentLabel order from build-score-calc."""
+    out = dict(row)
+    price_fen = int(out.get("priceFen") or 0)
+    status = quote_state.PriceStatus(
+        quote_state.ESTIMATE,
+        price_fen,
+        None,
+        False,
+        True,
+        quote_state.PRICE_LABELS[quote_state.ESTIMATE],
+        "list_price_only",
+    )
+    base = quote_state.strip_price_suffix(str(out.get("humanSummary") or ""))
+    out["payableFen"] = None
+    out["priceVerified"] = False
+    out["priceState"] = quote_state.ESTIMATE
+    out["priceLabel"] = quote_state.PRICE_LABELS[quote_state.ESTIMATE]
+    out["needsQuoteBeforeConfirm"] = True
+    out["quoteReason"] = status.reason
+    out["humanSummary"] = quote_state.compose_summary(base, status)
+    out["phase"] = "estimate_awaiting_quote"
+    out["orderCreated"] = False
+    return out
+
+
+def build_estimate_pending_card(
+    score_doc: Mapping[str, Any],
+    req: Mapping[str, Any],
+    *,
+    menu_fingerprint: str,
+    run_kind: str,
+) -> Dict[str, Any]:
+    rows = [_estimate_presented_row(row) for row in (score_doc.get("presented") or []) if isinstance(row, dict)]
+    if not rows:
+        return {
+            "ok": False,
+            "generatedAt": score_lunch.now_cst_iso(),
+            "phase": "estimate_awaiting_quote",
+            "presented": [],
+        }
+    primary = _estimate_presented_row(score_doc.get("primary") or rows[0])
+    as_of = str(req.get("asOf") or "")[:10] or None
+    pending: Dict[str, Any] = {
+        "ok": True,
+        "generatedAt": score_lunch.now_cst_iso(),
+        "profileId": req.get("profileId") or score_doc.get("profileId"),
+        "storeCode": req.get("storeCode") or score_doc.get("storeCode"),
+        "mealPeriod": req.get("mealPeriod") or score_doc.get("mealPeriod"),
+        "seed": score_doc.get("seed"),
+        "runKind": run_kind,
+        "menuFingerprint": menu_fingerprint,
+        "priceLabel": quote_state.PRICE_LABELS[quote_state.ESTIMATE],
+        "priceState": quote_state.ESTIMATE,
+        "priceVerified": False,
+        "needsQuoteBeforeConfirm": True,
+        "phase": "estimate_awaiting_quote",
+        "orderCreated": False,
+        "presented": rows,
+        "primary": primary,
+        "rankedCount": score_doc.get("rankedCount"),
+        "warnings": list(score_doc.get("warnings") or []),
+    }
+    if as_of:
+        pending["asOf"] = as_of
+    return pending
+
+
+def _pending_day_key(payload: Mapping[str, Any], seed: Optional[int]) -> str:
+    as_of = str(payload.get("asOf") or "").strip()
+    if as_of:
+        return as_of[:10]
+    gen = str(payload.get("generatedAt") or "")
+    if len(gen) >= 10:
+        return gen[:10]
+    if seed is not None:
+        text = str(seed)
+        if len(text) == 8 and text.isdigit():
+            return f"{text[:4]}-{text[4:6]}-{text[6:8]}"
+    return ""
+
+
+def _pending_has_locked_order(existing: Mapping[str, Any]) -> bool:
+    if existing.get("orderCreated") is True:
+        return True
+    return bool(str(existing.get("orderId") or "").strip())
+
+
+def resolve_exposure_path(spec: str) -> Tuple[str, Dict[str, Any]]:
+    """Map CLI --exposure-path to build input; read-only, never records exposure."""
+    text = str(spec or "").strip()
+    meta: Dict[str, Any] = {
+        "exposurePathRequested": text or None,
+        "exposurePathUsed": None,
+        "exposureRead": False,
+    }
+    if not text:
+        return "", meta
+    path = Path(text)
+    if not path.is_file():
+        meta["exposurePathMissing"] = True
+        return "", meta
+    meta["exposurePathUsed"] = str(path)
+    meta["exposureRead"] = True
+    return str(path), meta
+
+
+def write_pending_if_allowed(path: Path, payload: Mapping[str, Any], *, seed: Optional[int]) -> Tuple[bool, str]:
+    """Refuse overwrite when an order exists, or generic pending is for another day."""
+    if path.is_file():
+        try:
+            existing = _load_json(path)
+        except (OSError, ValueError):
+            existing = None
+        if isinstance(existing, dict) and _pending_has_locked_order(existing):
+            return False, f"refusing to overwrite {path.name}: existing order (orderId/orderCreated)"
+        if path.name in GENERIC_PENDING_BASENAMES and isinstance(existing, dict):
+            new_day = _pending_day_key(payload, seed)
+            old_day = _pending_day_key(existing, existing.get("seed"))
+            if new_day and old_day and new_day != old_day:
+                return False, f"refusing to overwrite {path.name}: existing day {old_day} != {new_day}"
+    _write_json(path, payload)
+    return True, str(path)
+
+
+def cmd_run_noon(args: argparse.Namespace) -> int:
+    """One-shot noon pipeline: ingest → check-prewarm → details → build-score-calc → 估价 card."""
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    prewarm_dir = Path(args.prewarm_dir)
+    raw_path = Path(args.query_meals_raw)
+    seed = parse_run_seed(args.seed)
+    as_of = str(getattr(args, "as_of", "") or "").strip() or None
+    swap = bool(getattr(args, "swap", False))
+    exposure, exposure_meta = resolve_exposure_path(str(getattr(args, "exposure_path", "") or ""))
+
+    timer: Optional[StageTimer] = None
+    if getattr(args, "timing_log", ""):
+        timer = StageTimer(str(args.timing_log), run_label=str(getattr(args, "timing_label", "") or "lunch"))
+        wrapper = str(getattr(args, "wrapper", "") or "")
+        if wrapper:
+            timer.mark_dependency("mcp-wrapper", present=Path(wrapper).exists(), detail="stat only")
+        timer._emit({"event": "run_start", "startedAt": datetime.now(CST).replace(microsecond=0).isoformat()})
+
+    def stage(name: str, func):
+        if timer is None:
+            return func()
+        with timer.stage(name):
+            return func()
+
+    raw_doc = _load_json(raw_path)
+    try:
+        noon_menu = slim_menu(unwrap_mcp_envelope(raw_doc))
+    except ContractError as exc:
+        body = {"status": "unusable", "reason": str(exc)}
+        print(json.dumps(body, ensure_ascii=False))
+        if timer:
+            timer.finish(status="error")
+        return 2
+    if not is_lunch_menu(noon_menu):
+        body = {"status": "unusable", "reason": "not_lunch_menu"}
+        print(json.dumps(body, ensure_ascii=False))
+        if timer:
+            timer.finish(status="error")
+        return 2
+
+    ingest_args = argparse.Namespace(
+        profile=args.profile,
+        raw=str(raw_path),
+        cache_root=args.cache_root,
+        out_dir=str(out_dir),
+        expires_at=None,
+        reservation_date=str(getattr(args, "reservation_date", "") or ""),
+    )
+
+    def do_ingest_menu() -> int:
+        return cmd_ingest_menu(ingest_args)
+
+    ingest_rc = stage("ingest-menu", do_ingest_menu)
+    if ingest_rc != 0:
+        body = {"status": "ingest_menu_failed", "exitCode": ingest_rc, **exposure_meta}
+        print(json.dumps(body, ensure_ascii=False))
+        if timer:
+            timer.finish(status="ingest_menu_failed")
+        return 2
+    manifest = _load_json(out_dir / "manifest.json")
+    menu_fp = str(manifest.get("menuFingerprint") or stable_menu_fingerprint(noon_menu))
+
+    def do_check_menu() -> Dict[str, Any]:
+        return evaluate_prewarm_match(prewarm_dir, noon_menu)
+
+    check = stage("check-menu", do_check_menu)
+    check_status = str(check.get("status") or "fallback")
+
+    needed_doc = _load_json(out_dir / "needed-details.json")
+    needed_all = list(needed_doc.get("productCodes") or [])
+    details_dir = prewarm_dir
+    missing: List[str] = []
+
+    if check_status == "hit":
+        details_dir = prewarm_dir
+        missing = _detail_codes_on_disk(details_dir, list(check.get("productCodes") or needed_all))
+    elif check_status == "topup":
+        details_dir = prewarm_dir
+        missing = list(check.get("missingProductCodes") or [])
+    else:
+        details_dir = out_dir
+        missing = list(needed_all)
+
+    details_raw_dir = str(getattr(args, "details_raw_dir", "") or "").strip()
+    if missing and details_raw_dir:
+        ingest_det = argparse.Namespace(
+            profile=args.profile,
+            raw_dir=details_raw_dir,
+            menu_fingerprint=menu_fp,
+            cache_root=args.cache_root,
+            out_dir=str(details_dir if check_status == "hit" or check_status == "topup" else out_dir),
+            reservation_date=str(getattr(args, "reservation_date", "") or ""),
+        )
+
+        def do_ingest_details() -> int:
+            return cmd_ingest_details(ingest_det)
+
+        ingest_det_rc = stage("ingest-details", do_ingest_details)
+        if ingest_det_rc != 0:
+            body = {
+                "status": "ingest_details_failed",
+                "exitCode": ingest_det_rc,
+                "menuFingerprint": menu_fp,
+                **exposure_meta,
+            }
+            print(json.dumps(body, ensure_ascii=False))
+            if timer:
+                timer.finish(status="ingest_details_failed")
+            return 2
+        if check_status == "fallback":
+            details_dir = Path(ingest_det.out_dir)
+        missing = _detail_codes_on_disk(details_dir, needed_all if check_status == "fallback" else missing)
+
+    if missing:
+        body = {
+            "status": "need_details",
+            "menuFingerprint": menu_fp,
+            "checkMenu": check_status,
+            "productCodes": sorted(set(missing)),
+            "detailsDir": str(details_dir),
+            "menuSlim": str(out_dir / "menu-slim.json"),
+        }
+        print(json.dumps(body, ensure_ascii=False))
+        if timer:
+            timer.finish(status="need_details")
+        return 1
+
+    bsc_args = argparse.Namespace(
+        profile=args.profile,
+        seed=str(args.seed),
+        menu=str(out_dir / "menu-slim.json"),
+        details_dir=str(details_dir),
+        exposure_path=exposure,
+        history_file=str(getattr(args, "history_file", "") or "") or None,
+        as_of=as_of or "",
+        out_dir=str(out_dir),
+    )
+
+    def do_build_score_calc() -> int:
+        return cmd_build_score_calc(bsc_args)
+
+    build_rc = stage("build-score-calc", do_build_score_calc)
+    if build_rc != 0:
+        body = {
+            "status": "build_score_calc_failed",
+            "exitCode": build_rc,
+            "menuFingerprint": menu_fp,
+            "checkMenu": check_status,
+            **exposure_meta,
+        }
+        print(json.dumps(body, ensure_ascii=False))
+        if timer:
+            timer.finish(status="build_score_calc_failed")
+        return build_rc if build_rc != 0 else 1
+    score_doc = _load_json(out_dir / "score.json")
+    run_kind = "noon_swap" if swap else "noon"
+    req = load_profile_request(args.profile)
+    if as_of:
+        req["asOf"] = as_of[:10]
+    if getattr(args, "history_file", ""):
+        score_lunch.apply_history_file(req, str(args.history_file))
+
+    def do_write_card() -> Tuple[Optional[str], Optional[str]]:
+        pending = build_estimate_pending_card(score_doc, req, menu_fingerprint=menu_fp, run_kind=run_kind)
+        card_path = out_dir / "estimate-card.json"
+        _write_json(card_path, pending)
+        pending_written: Optional[str] = None
+        pending_refused: Optional[str] = None
+        write_pending = str(getattr(args, "write_pending", "") or "").strip()
+        if write_pending:
+            ok, detail = write_pending_if_allowed(Path(write_pending), pending, seed=seed)
+            if not ok:
+                pending_refused = detail
+            else:
+                pending_written = detail
+        return pending_written, pending_refused
+
+    pending_path, pending_refused = stage("write-estimate-card", do_write_card)
+    result_status = "ok_pending_refused" if pending_refused else "ok"
+
+    result: Dict[str, Any] = {
+        "status": result_status,
+        "checkMenu": check_status,
+        "menuFingerprint": menu_fp,
+        "score": str(out_dir / "score.json"),
+        "estimateCard": str(out_dir / "estimate-card.json"),
+        "presented": len(score_doc.get("presented") or []),
+        "detailsDir": str(details_dir),
+        "runKind": run_kind,
+        **exposure_meta,
+    }
+    if pending_path:
+        result["pending"] = pending_path
+    if pending_refused:
+        result["pendingWriteRefused"] = pending_refused
+    print(json.dumps(result, ensure_ascii=False))
+    if timer:
+        timer.finish()
+    return 0
+
+
 def cmd_promote(args: argparse.Namespace) -> int:
     req = load_profile_request(args.profile)
     scope = cache_scope_from_request(req)
@@ -679,6 +1027,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     pr.add_argument("--from-cache-root", required=True)
     pr.add_argument("--to-cache-root", required=True)
 
+    rn = sub.add_parser(
+        "run-noon",
+        help="ingest menu, check prewarm, ingest details if provided, build-score-calc, write 估价 card (no MCP)",
+    )
+    rn.add_argument("--profile", required=True)
+    rn.add_argument("--query-meals-raw", required=True, help="live query-meals write_to_file JSON path")
+    rn.add_argument("--seed", required=True, help="YYYYMMDD / YYYY-MM-DD / integer RNG seed")
+    rn.add_argument("--out-dir", required=True)
+    add_cache_root(rn)
+    rn.add_argument("--prewarm-dir", required=True)
+    rn.add_argument("--history-file", default="", help="read-only history override")
+    rn.add_argument("--as-of", dest="as_of", default="", help="YYYY-MM-DD history window anchor")
+    rn.add_argument(
+        "--exposure-path",
+        default="",
+        help="read-only exposure log for apply_exposure_rotation (first run and --swap); never records",
+    )
+    rn.add_argument("--details-raw-dir", default="", help="optional query-meal-detail JSON directory for one retry")
+    rn.add_argument("--reservation-date", default="", help="cache key override for ingest steps")
+    rn.add_argument("--timing-log", default="", help="optional StageTimer JSONL path")
+    rn.add_argument("--timing-label", default="lunch")
+    rn.add_argument("--wrapper", default="", help="optional MCP wrapper path for timer dependency stat")
+    rn.add_argument("--write-pending", default="", help="optional explicit pending JSON path (dated or dedicated)")
+    rn.add_argument("--swap", action="store_true", help="re-run after skip/swap was recorded elsewhere")
+
     args = ap.parse_args(argv)
     if args.cmd == "ingest-menu":
         if args.expires_at == "":
@@ -694,6 +1067,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return cmd_merge_quotes(args)
     if args.cmd == "promote":
         return cmd_promote(args)
+    if args.cmd == "run-noon":
+        return cmd_run_noon(args)
     return 2
 
 

@@ -151,6 +151,18 @@ python3 recommend_run.py merge-quotes --profile lunch --score runs/noon/score.js
   --calc-raw-dir runs/noon/calc-raw --out-dir runs/noon
 python3 recommend_run.py promote --profile lunch --menu runs/prewarm/.../menu-slim.json \
   --from-reservation "2026-11-27 12:00" --from-cache-root ... --to-cache-root ...
+
+# 午间一条命令（不调用 MCP；StageTimer 可选；初轮只出估价）
+python3 recommend_run.py run-noon --profile lunch \
+  --query-meals-raw /path/query-meals.raw.json --seed 20261130 --as-of 2026-11-30 \
+  --history-file runs/history/lunch.json --exposure-path runs/history/exposure-lunch.json \
+  --prewarm-dir runs/prewarm/2026-11-30 \
+  --cache-root runs/cache --out-dir runs/noon/2026-11-30 \
+  --timing-log runs/timings/lunch-20261130.jsonl \
+  --write-pending runs/noon/2026-11-30/pending-lunch-recommend-20261130.json
+# 指纹未命中：退出 1 + productCodes → MCP 补详情 → 重跑并加 --details-raw-dir <dir>
+# 换套重跑：加 --swap（仍可读同一 --exposure-path）
+# 发卡片一律读 estimateCard；pending 仅当 stdout 有 pending 且无 pendingWriteRefused
 ```
 
 稳定菜单指纹：`mcp_cache.stable_menu_fingerprint`（剥离时间戳信封）；详情缓存键上的 `menuFingerprint` 必须用稳定值。
