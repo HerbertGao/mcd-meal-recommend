@@ -720,14 +720,17 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
         reservation_date=str(getattr(args, "reservation_date", "") or ""),
     )
 
-    def do_ingest_menu() -> Dict[str, Any]:
-        rc = cmd_ingest_menu(ingest_args)
-        if rc != 0:
-            raise RuntimeError(f"ingest-menu failed exit {rc}")
-        manifest = _load_json(out_dir / "manifest.json")
-        return manifest
+    def do_ingest_menu() -> int:
+        return cmd_ingest_menu(ingest_args)
 
-    manifest = stage("ingest-menu", do_ingest_menu)
+    ingest_rc = stage("ingest-menu", do_ingest_menu)
+    if ingest_rc != 0:
+        body = {"status": "ingest_menu_failed", "exitCode": ingest_rc, **exposure_meta}
+        print(json.dumps(body, ensure_ascii=False))
+        if timer:
+            timer.finish(status="ingest_menu_failed")
+        return 2
+    manifest = _load_json(out_dir / "manifest.json")
     menu_fp = str(manifest.get("menuFingerprint") or stable_menu_fingerprint(noon_menu))
 
     def do_check_menu() -> Dict[str, Any]:
@@ -762,12 +765,21 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
             reservation_date=str(getattr(args, "reservation_date", "") or ""),
         )
 
-        def do_ingest_details() -> None:
-            rc = cmd_ingest_details(ingest_det)
-            if rc != 0:
-                raise RuntimeError(f"ingest-details failed exit {rc}")
+        def do_ingest_details() -> int:
+            return cmd_ingest_details(ingest_det)
 
-        stage("ingest-details", do_ingest_details)
+        ingest_det_rc = stage("ingest-details", do_ingest_details)
+        if ingest_det_rc != 0:
+            body = {
+                "status": "ingest_details_failed",
+                "exitCode": ingest_det_rc,
+                "menuFingerprint": menu_fp,
+                **exposure_meta,
+            }
+            print(json.dumps(body, ensure_ascii=False))
+            if timer:
+                timer.finish(status="ingest_details_failed")
+            return 2
         if check_status == "fallback":
             details_dir = Path(ingest_det.out_dir)
         missing = _detail_codes_on_disk(details_dir, needed_all if check_status == "fallback" else missing)
@@ -797,12 +809,22 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
         out_dir=str(out_dir),
     )
 
-    def do_build_score_calc() -> None:
-        rc = cmd_build_score_calc(bsc_args)
-        if rc != 0:
-            raise RuntimeError(f"build-score-calc failed exit {rc}")
+    def do_build_score_calc() -> int:
+        return cmd_build_score_calc(bsc_args)
 
-    stage("build-score-calc", do_build_score_calc)
+    build_rc = stage("build-score-calc", do_build_score_calc)
+    if build_rc != 0:
+        body = {
+            "status": "build_score_calc_failed",
+            "exitCode": build_rc,
+            "menuFingerprint": menu_fp,
+            "checkMenu": check_status,
+            **exposure_meta,
+        }
+        print(json.dumps(body, ensure_ascii=False))
+        if timer:
+            timer.finish(status="build_score_calc_failed")
+        return build_rc if build_rc != 0 else 1
     score_doc = _load_json(out_dir / "score.json")
     run_kind = "noon_swap" if swap else "noon"
     req = load_profile_request(args.profile)
@@ -811,21 +833,22 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
     if getattr(args, "history_file", ""):
         score_lunch.apply_history_file(req, str(args.history_file))
 
-    def do_write_card() -> Optional[str]:
+    def do_write_card() -> Tuple[Optional[str], Optional[str]]:
         pending = build_estimate_pending_card(score_doc, req, menu_fingerprint=menu_fp, run_kind=run_kind)
         card_path = out_dir / "estimate-card.json"
         _write_json(card_path, pending)
         pending_written: Optional[str] = None
+        pending_refused: Optional[str] = None
         write_pending = str(getattr(args, "write_pending", "") or "").strip()
         if write_pending:
             ok, detail = write_pending_if_allowed(Path(write_pending), pending, seed=seed)
             if not ok:
-                print(detail, file=sys.stderr)
+                pending_refused = detail
             else:
                 pending_written = detail
-        return pending_written
+        return pending_written, pending_refused
 
-    pending_path = stage("write-estimate-card", do_write_card)
+    pending_path, pending_refused = stage("write-estimate-card", do_write_card)
 
     result: Dict[str, Any] = {
         "status": "ok",
@@ -840,6 +863,8 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
     }
     if pending_path:
         result["pending"] = pending_path
+    if pending_refused:
+        result["pendingWriteRefused"] = pending_refused
     print(json.dumps(result, ensure_ascii=False))
     if timer:
         timer.finish()

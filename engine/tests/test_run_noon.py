@@ -420,6 +420,8 @@ class RunNoonPipelineTest(unittest.TestCase):
             proc, body = self._run_noon(base, prewarm, noon_path, out, write_pending=str(dated))
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertNotIn("pending", body)
+            self.assertIn("pendingWriteRefused", body)
+            self.assertIn("order", body["pendingWriteRefused"])
             kept = load(dated)
             self.assertTrue(kept.get("orderCreated"))
             self.assertEqual(kept.get("orderId"), "ord-123")
