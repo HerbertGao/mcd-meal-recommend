@@ -430,6 +430,139 @@ class PromoteKeysTest(unittest.TestCase):
             self.assertTrue(detail_hit.ok)
 
 
+class PrewarmDetailCoverageTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.menu = load(EXAMPLES / "fixtures" / "menu.json")
+        self.req = recommend_run.load_profile_request("lunch")
+
+    def _minimal_prewarm(self, tmp: Path, *, ingested_at=None) -> Path:
+        prewarm = tmp / "prewarm"
+        prewarm.mkdir()
+        fp = mcp_cache.stable_menu_fingerprint(self.menu)
+        needed = recommend_run.needed_detail_codes(self.menu, self.req)
+        if ingested_at is None:
+            ingested_at = recommend_run.datetime.now(recommend_run.CST).replace(microsecond=0).isoformat()
+        recommend_run._write_json(
+            prewarm / "manifest.json",
+            {"menuFingerprint": fp, "neededDetails": needed, "ingestedAt": ingested_at},
+        )
+        recommend_run._write_json(prewarm / "needed-details.json", {"productCodes": needed, "menuFingerprint": fp})
+        fixtures = EXAMPLES / "fixtures" / "meal-details"
+        for code in needed:
+            src = fixtures / f"{code}.json"
+            if src.is_file():
+                (prewarm / f"{code}.json").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        return prewarm
+
+    def test_price_change_reuses_existing_combo_files(self):
+        other = deepcopy(self.menu)
+        other["categories"][0]["meals"][0]["currentPrice"] = "99.00"
+        with tempfile.TemporaryDirectory() as tmp:
+            prewarm = self._minimal_prewarm(Path(tmp))
+            body = recommend_run.evaluate_prewarm_match(
+                prewarm, other, req=self.req, reference_day=recommend_run.reference_day_cst()
+            )
+            self.assertEqual(body["status"], "hit")
+            self.assertNotIn("prewarmFingerprint", body)
+            self.assertNotIn("fingerprintMatch", body)
+
+    def test_larger_needed_set_defers_missing_without_topup_status(self):
+        other = deepcopy(self.menu)
+        other.setdefault("mealIndex", {})["8800100099"] = {"name": "上新占位", "currentPrice": "12.00"}
+        other["categories"].insert(
+            0,
+            {
+                "name": "小食",
+                "meals": [
+                    {"code": "8800100099", "name": "上新占位", "currentPrice": "12.00", "tags": ["蘸酱炸鸡上新"]}
+                ],
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            prewarm = self._minimal_prewarm(Path(tmp))
+            ref = recommend_run.reference_day_cst()
+            body = recommend_run.evaluate_prewarm_match(prewarm, other, req=self.req, reference_day=ref)
+            self.assertEqual(body["status"], "hit")
+            self.assertIn("8800100099", body.get("deferredNeededCodes") or [])
+
+    def test_yesterday_prewarm_is_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            yesterday = (recommend_run.datetime.now(recommend_run.CST).date() - timedelta(days=1)).isoformat()
+            prewarm = self._minimal_prewarm(Path(tmp), ingested_at=f"{yesterday}T09:00:00+08:00")
+            ref = recommend_run.reference_day_cst()
+            body = recommend_run.evaluate_prewarm_match(prewarm, self.menu, req=self.req, reference_day=ref)
+            self.assertEqual(body["status"], "fallback")
+            self.assertEqual(body.get("reason"), "prewarm_not_today")
+
+    def test_no_manifest_is_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "empty"
+            empty.mkdir()
+            body = recommend_run.evaluate_prewarm_match(empty, self.menu, req=self.req)
+            self.assertEqual(body["status"], "fallback")
+            self.assertEqual(body.get("reason"), "no_prewarm_manifest")
+
+    def test_prewarm_details_raw_satisfies_empty_rounds_single(self):
+        new_code = "8800100003"
+        menu_with_new = deepcopy(self.menu)
+        menu_with_new.setdefault("mealIndex", {})[new_code] = {"name": "上新单品", "currentPrice": "12.00"}
+        menu_with_new["categories"].insert(
+            0,
+            {
+                "name": "小食",
+                "meals": [
+                    {"code": new_code, "name": "上新单品", "currentPrice": "12.00", "tags": ["蘸酱炸鸡上新"]}
+                ],
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            prewarm = self._minimal_prewarm(base)
+            raw_dir = prewarm / "details-raw"
+            raw_dir.mkdir()
+            empty_single = {
+                "success": True,
+                "data": {"code": new_code, "name": "上新单品", "rounds": []},
+                "datetime": "2026-11-30T11:50:00+08:00",
+            }
+            (raw_dir / f"{new_code}.json").write_text(json.dumps(empty_single), encoding="utf-8")
+            body = recommend_run.evaluate_prewarm_match(
+                prewarm,
+                menu_with_new,
+                req=self.req,
+                raw_dirs=recommend_run._resolve_raw_detail_dirs(prewarm, None),
+                reference_day=recommend_run.reference_day_cst(),
+            )
+            self.assertEqual(body["status"], "hit")
+            self.assertFalse((prewarm / f"{new_code}.json").exists())
+
+    def test_ingest_details_skips_empty_rounds_singles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            raw_dir = base / "raw"
+            raw_dir.mkdir()
+            out_dir = base / "out"
+            out_dir.mkdir()
+            code = "8800100004"
+            (raw_dir / f"{code}.json").write_text(
+                json.dumps({"success": True, "data": {"code": code, "rounds": []}}),
+                encoding="utf-8",
+            )
+            combo = load(EXAMPLES / "fixtures" / "meal-details" / "9900016655.json")
+            (raw_dir / "9900016655.json").write_text(json.dumps(combo), encoding="utf-8")
+            args = argparse.Namespace(
+                profile="lunch",
+                raw_dir=str(raw_dir),
+                menu_fingerprint="fp-test",
+                cache_root=str(base / "cache"),
+                out_dir=str(out_dir),
+                reservation_date="",
+            )
+            self.assertEqual(recommend_run.cmd_ingest_details(args), 0)
+            self.assertTrue((out_dir / "9900016655.json").is_file())
+            self.assertFalse((out_dir / f"{code}.json").exists())
+
+
 class StageTimerCliTest(unittest.TestCase):
     def test_run_start_and_stage_flow(self):
         with tempfile.TemporaryDirectory() as tmp:

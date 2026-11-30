@@ -65,7 +65,7 @@ class RunNoonPipelineTest(unittest.TestCase):
                 (prewarm / f"{code}.json").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
         return prewarm
 
-    def test_fingerprint_hit_skips_new_detail_demand(self):
+    def test_prewarm_reuses_existing_combo_details(self):
         menu = load(EXAMPLES / "fixtures" / "menu.json")
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -105,7 +105,7 @@ class RunNoonPipelineTest(unittest.TestCase):
             self.assertTrue((out / "score.json").is_file())
             self.assertFalse((out / "merged-score.json").exists())
 
-    def test_fingerprint_miss_lists_codes_without_score(self):
+    def test_menu_price_change_still_reuses_prewarm_combos(self):
         menu = load(EXAMPLES / "fixtures" / "menu.json")
         other = deepcopy(menu)
         other["categories"][0]["meals"][0]["currentPrice"] = "99.00"
@@ -137,11 +137,12 @@ class RunNoonPipelineTest(unittest.TestCase):
                 text=True,
                 cwd=str(ENGINE),
             )
-            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             body = json.loads(proc.stdout.strip().splitlines()[-1])
-            self.assertEqual(body["status"], "need_details")
-            self.assertGreater(len(body.get("productCodes") or []), 0)
-            self.assertFalse((out / "score.json").is_file())
+            self.assertEqual(body["status"], "ok")
+            self.assertEqual(body["checkMenu"], "hit")
+            self.assertTrue((out / "score.json").is_file())
+            self.assertEqual(str(prewarm), body.get("detailsDir"))
 
     def test_full_run_writes_estimate_not_verified(self):
         menu = load(EXAMPLES / "fixtures" / "menu.json")
@@ -500,6 +501,8 @@ class RunNoonPipelineTest(unittest.TestCase):
                     str(noon_path),
                     "--seed",
                     "20261130",
+                    "--as-of",
+                    "2026-11-30",
                     "--cache-root",
                     str(base / "cache2"),
                     "--prewarm-dir",
@@ -511,7 +514,7 @@ class RunNoonPipelineTest(unittest.TestCase):
                 text=True,
                 cwd=str(ENGINE),
             )
-            self.assertEqual(proc_miss.returncode, 1, proc_miss.stdout + proc_miss.stderr)
+            self.assertEqual(proc_miss.returncode, 0, proc_miss.stdout + proc_miss.stderr)
             needed = load(out / "needed-details.json").get("productCodes") or []
             self.assertIn(new_code, needed)
             raw_dir = base / "detail-raw"
@@ -554,56 +557,16 @@ class RunNoonPipelineTest(unittest.TestCase):
             self.assertFalse((out / f"{new_code}.json").exists())
             self.assertTrue((out / "score.json").is_file())
 
-    def test_unfetched_code_still_need_details_with_raw_dir(self):
+    def test_missing_combo_on_disk_blocks_only_after_empty_pool(self):
         menu = load(EXAMPLES / "fixtures" / "menu.json")
-        new_code = "8800100002"
-        menu_with_new = self._menu_with_new_single(menu, code=new_code)
-        other = deepcopy(menu_with_new)
-        other["categories"][1]["meals"][0]["currentPrice"] = "99.00"
-        unfetched = "9900016655"
+        missing_code = "9900016655"
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             prewarm = self._seed_prewarm(base, wrap_menu(menu))
+            (prewarm / f"{missing_code}.json").unlink(missing_ok=True)
             noon_path = base / "noon.json"
-            noon_path.write_text(json.dumps(wrap_menu(other, trace="t-unfetched")), encoding="utf-8")
+            noon_path.write_text(json.dumps(wrap_menu(menu, trace="t-missing-combo")), encoding="utf-8")
             out = base / "noon-out"
-            proc0 = subprocess.run(
-                [
-                    sys.executable,
-                    str(ENGINE / "recommend_run.py"),
-                    "run-noon",
-                    "--profile",
-                    "lunch",
-                    "--query-meals-raw",
-                    str(noon_path),
-                    "--seed",
-                    "20261130",
-                    "--cache-root",
-                    str(base / "cache2"),
-                    "--prewarm-dir",
-                    str(prewarm),
-                    "--out-dir",
-                    str(out),
-                ],
-                capture_output=True,
-                text=True,
-                cwd=str(ENGINE),
-            )
-            self.assertEqual(proc0.returncode, 1, proc0.stdout + proc0.stderr)
-            needed = load(out / "needed-details.json").get("productCodes") or []
-            self.assertIn(unfetched, needed)
-            self.assertIn(new_code, needed)
-            raw_dir = base / "detail-raw"
-            raw_dir.mkdir()
-            fixtures = EXAMPLES / "fixtures" / "meal-details"
-            for code in needed:
-                if code == unfetched:
-                    continue
-                if code == new_code:
-                    self._write_empty_single_detail(raw_dir / f"{code}.json", code, "蘸酱炸鸡上新单品")
-                else:
-                    src = fixtures / f"{code}.json"
-                    (raw_dir / f"{code}.json").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
             proc = subprocess.run(
                 [
                     sys.executable,
@@ -615,14 +578,14 @@ class RunNoonPipelineTest(unittest.TestCase):
                     str(noon_path),
                     "--seed",
                     "20261130",
+                    "--as-of",
+                    "2026-11-30",
                     "--cache-root",
                     str(base / "cache2"),
                     "--prewarm-dir",
                     str(prewarm),
                     "--out-dir",
                     str(out),
-                    "--details-raw-dir",
-                    str(raw_dir),
                 ],
                 capture_output=True,
                 text=True,
@@ -631,8 +594,7 @@ class RunNoonPipelineTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
             body = json.loads(proc.stdout.strip().splitlines()[-1])
             self.assertEqual(body["status"], "need_details")
-            self.assertIn(unfetched, body.get("productCodes") or [])
-            self.assertNotIn(new_code, body.get("productCodes") or [])
+            self.assertIn(missing_code, body.get("productCodes") or [])
 
     def test_write_pending_generic_other_day_refused(self):
         payload = {"generatedAt": "2026-11-28T12:00:00+08:00", "seed": 20261128}

@@ -123,7 +123,7 @@ def stable_menu_document(menu: Any) -> Any:
 
 
 def stable_menu_fingerprint(menu: Any) -> str:
-    """Stable content hash for noon prewarm reuse (ignores fetchedAt/traceId/etc.)."""
+    """Stable content hash for manifests and detail cache keys (ignores envelope timestamps)."""
     return fingerprint(stable_menu_document(menu))
 
 
