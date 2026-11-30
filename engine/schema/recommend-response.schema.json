@@ -304,10 +304,22 @@
       "type": "boolean"
     },
     "newSignals": {
+      "description": "真实上新信号（严格标签：整词 上新/新品/首发/全新 或含「上新」）；不含「全新升级」等宣传语",
       "type": "array",
       "items": {
         "type": "string"
       }
+    },
+    "allMainCodes": {
+      "description": "套餐内全部主食码（含双 1+1 两条腿；麦乐鸡不算主食）",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unseenLabel": {
+      "description": "历史从未点过时为「未点过」；与上新无关，不置 isNew",
+      "type": "string"
     },
     "unseenMain": {
       "type": "boolean"

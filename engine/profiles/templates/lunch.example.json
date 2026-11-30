@@ -12,7 +12,7 @@
   },
   "mealPeriod": "lunch",
   "budgetFen": 3500,
-  "historyWindowDays": 5,
+  "historyWindowDays": 14,
   "historyWindowPicks": 5,
   "historyPath": "runs/history/lunch.json",
   "candidateFamilies": [
@@ -46,7 +46,7 @@
       "iceKey": "0-0",
       "iceCode": "200002"
     },
-    "newTagRegex": "(上新|全新|新升级|新品|首发)",
+    "newTagRegex": "^(上新|新品|首发|全新)$|上新",
     "newProductCodes": [],
     "newMainCodes": [],
     "preferSideCodes": [],

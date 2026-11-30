@@ -30,7 +30,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import exposure_log
 import quote_state
 from budget import apply_quote, budget_check, payable_fen
-from mcp_contract import ContractError, rounds_of
+from mcp_contract import ContractError, rounds_of, tag_is_real_new
 from profile_lib import (
     apply_prefs_file,
     append_history_pick,
@@ -193,7 +193,8 @@ SIDE_NAME_RE = re.compile(
     re.I,
 )
 DEAL_NAME_RE = re.compile(r"(1\+1|随心配|大堡口福|超值|三件套|精选单人|套餐)", re.I)
-NEW_NAME_RE = re.compile(r"(上新|全新|新品|新升级|全新升级|首发|限定)", re.I)
+# 名称启发式与严格上新标签同步：不再认 全新/新升级/全新升级/限定 这类宣传语。
+NEW_NAME_RE = re.compile(r"(上新|新品|首发)", re.I)
 FOUR_NAME_RE = re.compile(r"四件套")
 MCARD_NAME_RE = re.compile(r"(麦金卡|金卡专享)")
 COFFEE_NAME_RE = re.compile(
@@ -386,8 +387,10 @@ def count_roles(cand: ScoredCandidate) -> Dict[str, int]:
 
 def drink_codes_in(cand: ScoredCandidate) -> List[str]:
     out = []
-    for code, _ in iter_combo_items(cand.items):
-        if classify_code(code) == "drink" or code in KNOWN_DRINK_CODES:
+    for code, ci in iter_combo_items(cand.items):
+        # 名称提示必须参与：苹果橙子热饮/阳光柠檬红茶等新饮品码不在静态码表里
+        name = str((ci or {}).get("name") or (ci or {}).get("productName") or "")
+        if classify_code(code, name) == "drink" or code in KNOWN_DRINK_CODES:
             out.append(code)
     return out
 
@@ -512,11 +515,11 @@ def hard_filter(
 
 
 def recent_rotation_keys(req: Dict[str, Any]) -> set:
-    window = int(req.get("historyWindowDays", 5))
+    window = int(req.get("historyWindowDays", 14))
     hist = req.get("history") or []
     if window <= 0 or not hist:
         return set()
-    today = date.today()
+    today = request_as_of_date(req)
     keys = set()
     for h in hist:
         try:
@@ -524,7 +527,8 @@ def recent_rotation_keys(req: Dict[str, Any]) -> set:
         except Exception:
             keys.add(str(h.get("rotationKey")))
             continue
-        if (today - d).days <= window:
+        age = (today - d).days
+        if 0 <= age <= window:
             keys.add(str(h.get("rotationKey")))
     return keys
 
@@ -588,11 +592,23 @@ def _explicit_codes(cand: ScoredCandidate, key: str) -> List[str]:
 
 
 def side_codes_of(cand: ScoredCandidate) -> List[str]:
-    """Every side code in the combo, not only the first slot."""
-    explicit = _explicit_codes(cand, "sideCodes")
-    if explicit:
-        return explicit
-    return [code for code, _name in codes_by_role(cand, "side")]
+    """套餐里的全部小食码：explicit sideCodes 与 items 里角色为 side 的码的并集。
+
+    四件套有两轮小食（如柠檬脆脆麦旋风+琵琶腿），只看 explicit 或只看 items
+    都会丢（新品小食码可能不在静态分类表里，classify 成 other）；卡片和
+    硬约束（近期小食轨回避）都用这个并集。去重、保序（explicit 在前）。
+    """
+    out: List[str] = []
+    seen = set()
+    for code in _explicit_codes(cand, "sideCodes"):
+        if code not in seen:
+            seen.add(code)
+            out.append(code)
+    for code, _name in codes_by_role(cand, "side"):
+        if code not in seen:
+            seen.add(code)
+            out.append(code)
+    return out
 
 
 def drink_codes_of(cand: ScoredCandidate) -> List[str]:
@@ -696,30 +712,65 @@ def _parse_at_date(raw: str) -> Optional[date]:
         return None
 
 
+def _seed_as_calendar_date(seed: Any) -> Optional[date]:
+    """YYYYMMDD / YYYY-MM-DD run seed is the request day; arbitrary RNG ints are not."""
+    if seed is None or isinstance(seed, bool):
+        return None
+    if isinstance(seed, int):
+        if 19700101 <= seed <= 21001231:
+            s = f"{seed:08d}"
+            try:
+                return date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+            except ValueError:
+                return None
+        return None
+    s = str(seed).strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return _parse_at_date(s)
+    if re.fullmatch(r"\d{8}", s):
+        return _seed_as_calendar_date(int(s))
+    return None
+
+
+def request_as_of_date(req: Optional[Dict[str, Any]] = None) -> date:
+    """History window anchor = request/run date, not the machine calendar.
+
+    Order: explicit asOf/as_of/requestDate/runDate → reservationDate →
+    YYYYMMDD/--seed if it is a calendar date → Asia/Shanghai today.
+    """
+    req = req or {}
+    for key in ("asOf", "as_of", "requestDate", "runDate"):
+        d = _parse_at_date(str(req.get(key) or ""))
+        if d:
+            return d
+    d = _parse_at_date(str(req.get("reservationDate") or ""))
+    if d:
+        return d
+    d = _seed_as_calendar_date(req.get("seed"))
+    if d:
+        return d
+    return datetime.now(CST).date()
+
+
 def recent_track_codes(
     req: Dict[str, Any],
     track_key: str,
 ) -> List[Tuple[str, int]]:
     """Recent codes on one track as [(code, age_index)], age 0 = most recent meal.
 
-    Window defaults:
-      - historyWindowPicks=5 → last N *meals* (grouped by at / seed+rotationKey)
-      - historyWindowDays=5 (drop older by calendar day when at/date present)
-    One meal may append several codes (dual 1+1); they share the same age.
+    Window semantics（按餐，不按日历清窗）:
+      - 主窗口 = 最近 historyWindowPicks（默认 5）次**实际吃过的餐**，按
+        at / seed+rotationKey 分组；一餐可含多个码（双 1+1 两条腿共享 age）。
+      - historyWindowDays（默认 14）只是**最长回看**，防止多年前的记录还算数；
+        它不得把窗口清空——周末/假期让上一餐隔了 6 天时，最近 N 餐仍然算数。
     Tracks are independent: mains never affect sides and vice versa.
     """
     picks_n = int(req.get("historyWindowPicks", 5))
-    days_n = int(req.get("historyWindowDays", 5))
+    days_n = int(req.get("historyWindowDays", 14))
     track = _track_from_req(req, track_key)
     if picks_n <= 0 or not track:
         return []
-    today = date.today()
-    filtered: List[Dict[str, Any]] = []
-    for h in track:
-        d = _parse_at_date(str(h.get("at") or ""))
-        if d is not None and days_n >= 0 and (today - d).days > days_n:
-            continue
-        filtered.append(h)
+    today = request_as_of_date(req)
 
     def meal_key(h: Dict[str, Any]) -> Tuple[str, str, str]:
         return (
@@ -730,14 +781,45 @@ def recent_track_codes(
 
     meals: List[List[Dict[str, Any]]] = []
     keys: List[Tuple[str, str, str]] = []
-    for h in filtered:
+    for h in track:
         k = meal_key(h)
         if meals and k == keys[-1] and any(k):
             meals[-1].append(h)
         else:
             meals.append([h])
             keys.append(k)
-    recent_meals = list(reversed(meals[-picks_n:]))
+
+    def meal_age_days(meal: List[Dict[str, Any]]) -> Optional[int]:
+        dates = [_parse_at_date(str(h.get("at") or "")) for h in meal]
+        dates = [d for d in dates if d is not None]
+        if not dates:
+            return None
+        return (today - max(dates)).days
+
+    # 先丢掉锚点日之后的餐，再取最近 N 餐（否则 future 会挤掉回放日的 last-N）
+    meals = [m for m in meals if meal_age_days(m) is None or meal_age_days(m) >= 0]
+    window = meals[-picks_n:]
+    if days_n >= 0 and window:
+        filtered = [
+            m
+            for m in window
+            if (meal_age_days(m) is None or 0 <= meal_age_days(m) <= days_n)
+        ]
+        if filtered:
+            window = filtered
+        else:
+            # 周末/假期掏空防护：最长回看不得把最近 N 餐清成空，允许最近一餐
+            # 最多超出回看 7 天；再久（例如几年前的记录）就真正过期，保持中性。
+            grace = days_n + 7
+            window = [
+                m
+                for m in window
+                if (
+                    meal_age_days(m) is None
+                    or 0 <= meal_age_days(m) <= grace
+                )
+            ]
+    recent_meals = list(reversed(window))
     out: List[Tuple[str, int]] = []
     for age, meal in enumerate(recent_meals):
         seen = set()
@@ -752,6 +834,32 @@ def recent_track_codes(
 def recent_main_codes(req: Dict[str, Any]) -> set:
     """Main codes seen in recent history (track or legacy entries)."""
     return {c for c, _ in recent_track_codes(req, "mains")}
+
+
+def all_main_codes(cand: ScoredCandidate) -> List[str]:
+    """套餐里全部主食商品码（含双 1+1 两条腿），按出现顺序去重。
+
+    麦乐鸡等鸡块永远不算主食（FORBIDDEN_AS_MAIN_CODES / 名称含麦乐鸡）。
+    一个主食都认不出时退回 primaryMainCode，保证硬去重有锚点。
+    """
+    out: List[str] = []
+    seen = set()
+    for code, ci in iter_combo_items(cand.items):
+        name = str((ci or {}).get("name") or (ci or {}).get("productName") or "")
+        if classify_code(code, name) != "main":
+            continue
+        c = canonical_main_code(code)
+        if not c or c in seen:
+            continue
+        if c in FORBIDDEN_AS_MAIN_CODES or "麦乐鸡" in name:
+            continue
+        seen.add(c)
+        out.append(c)
+    if not out:
+        pmc = str(cand.meta.get("primaryMainCode") or primary_main_code(cand) or "")
+        if pmc:
+            out.append(canonical_main_code(pmc))
+    return out
 
 
 def recent_side_codes(req: Dict[str, Any]) -> set:
@@ -1020,7 +1128,9 @@ def has_coffee(cand: ScoredCandidate) -> bool:
 
 
 
-DEFAULT_NEW_TAG_RE = re.compile(r"(上新|全新|新升级|新品|首发)", re.I)
+# 严格上新标签：整词 上新/新品/首发/全新，或标签包含「上新」（如「蘸酱炸鸡上新」）。
+# 「全新升级」「新升级」「全新海陆双全来袭」是宣传语，不算上新。
+DEFAULT_NEW_TAG_RE = re.compile(r"^(?:上新|新品|首发|全新)$|上新")
 
 
 def _menu_path_from_req(req: Dict[str, Any]) -> Optional[Path]:
@@ -1057,13 +1167,14 @@ def build_menu_new_index(req: Dict[str, Any]) -> Dict[str, Any]:
         c = str(code or "")
         if not c:
             return
+        real = [str(t) for t in tags if tag_is_real_new(t, tag_rx)]
+        if not real:
+            return
         code_tags.setdefault(c, [])
-        for t in tags:
+        for t in real:
             if t not in code_tags[c]:
                 code_tags[c].append(t)
-        blob = " ".join(str(t) for t in tags)
-        if tag_rx.search(blob):
-            codes.add(c)
+        codes.add(c)
 
     menu = req.get("menuSnapshot")
     if not isinstance(menu, dict):
@@ -1075,9 +1186,20 @@ def build_menu_new_index(req: Dict[str, Any]) -> Dict[str, Any]:
                 menu = None
     if isinstance(menu, dict):
         for cat in menu.get("categories") or []:
-            for m in cat.get("meals") or []:
-                note(str(m.get("code") or ""), list(m.get("tags") or []))
-        # mealIndex may lack tags; still ok
+            if not isinstance(cat, dict):
+                continue
+            for m in cat.get("meals") or cat.get("products") or []:
+                if not isinstance(m, dict):
+                    continue
+                note(
+                    str(m.get("code") or m.get("productCode") or ""),
+                    list(m.get("tags") or []),
+                )
+        meal_idx = menu.get("mealIndex") or {}
+        if isinstance(meal_idx, dict):
+            for code, meta in meal_idx.items():
+                if isinstance(meta, dict):
+                    note(str(code), list(meta.get("tags") or []))
     idx = {"_ok": True, "codes": codes, "codeTags": code_tags, "tagRegex": tag_rx.pattern}
     req["_newIndex"] = idx
     return idx
@@ -1090,9 +1212,8 @@ def candidate_new_signals(cand: ScoredCandidate, req: Dict[str, Any]) -> List[st
     new_codes = idx.get("codes") or set()
     hits: List[str] = []
     names = " ".join(cand.product_names() + [cand.human_summary])
-    tags = set(cand.tags or [])
-    if "new" in tags or "上新" in tags:
-        hits.append("cand_tag:new")
+    # 候选身上的 new 标签不再直接算数（历史实现会被「全新升级」污染）；
+    # isNew/newSignals 只来自真实上新：严格标签码表 + 严格名称启发式。
     # name heuristics: built-in NEW_NAME_RE + profile newItemNamePatterns
     if NEW_NAME_RE.search(names):
         hits.append("name")
@@ -1191,6 +1312,7 @@ def score_candidate(cand: ScoredCandidate, req: Dict[str, Any]) -> None:
     nov = 0.0
     new_hits = candidate_new_signals(cand, req)
     cand.meta["newSignals"] = new_hits
+    cand.meta["newOnMain"] = any(str(h).startswith("main:") for h in new_hits)
     prefer_new = bool(prefs.get("preferNewItems", True))
     # prefs.newItemBoost: multiplier on novelty for detected 新品 (profile-configurable)
     try:
@@ -1243,6 +1365,21 @@ def score_candidate(cand: ScoredCandidate, req: Dict[str, Any]) -> None:
     cand.meta["sideCodes"] = side_codes
     cand.meta["drinkCodes"] = drink_codes
     cand.meta["primaryDrinkCode"] = drink_codes[0] if drink_codes else ""
+    # 「未点过」≠ 上新：全部主食（all_main_codes，含 1+1 两条腿）都从未点过
+    # 才标 unseenLabel；只点过其中一腿的双 1+1 不标。不得写成上新，不置 isNew。
+    all_time_mains = {
+        canonical_main_code(str(h.get("code") or ""))
+        for h in _track_from_req(req, "mains")
+        if str(h.get("code") or "")
+    }
+    mains_for_label = all_main_codes(cand)
+    cand.meta["unseenLabel"] = (
+        "未点过"
+        if mains_for_label
+        and all_time_mains
+        and all(m not in all_time_mains for m in mains_for_label)
+        else ""
+    )
 
     def _boost(key: str, default: float, lo: float, hi: float) -> float:
         try:
@@ -1540,16 +1677,31 @@ def _pick_non_drink(choices: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _default_mod_for_drink(drink_prefs: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        "values": [
-            {
-                "code": str(drink_prefs.get("iceCode") or "200002"),
-                "key": ice_key_from_prefs(drink_prefs),
-                "quantity": 1,
-            }
-        ]
-    }
+def _default_mod_for_drink(
+    drink_prefs: Dict[str, Any],
+    choice: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """去冰 modification——只有该选项真有对应冰档时才返回，否则 None。
+
+    认 detail 里 supportModify=true 且 modification 值里有 selectedKey==ice_key
+    的档（ice_key=0-0 时另认 name=去冰）。热饮/无冰档饮品不得打 0-0。
+    """
+    ice_key = ice_key_from_prefs(drink_prefs)
+    ice_code = str(drink_prefs.get("iceCode") or "200002")
+    if not isinstance(choice, dict):
+        return None
+    raw = choice.get("raw") if isinstance(choice.get("raw"), dict) else choice
+    if not isinstance(raw, dict) or not raw.get("supportModify"):
+        return None
+    for group in (raw.get("modification") or {}).get("items") or []:
+        for v in group.get("values") or []:
+            if str(v.get("code")) != ice_code:
+                continue
+            if str(v.get("selectedKey")) == ice_key or (
+                ice_key == "0-0" and str(v.get("name") or "") == "去冰"
+            ):
+                return {"values": [{"code": ice_code, "key": ice_key, "quantity": 1}]}
+    return None
 
 
 def _combo_item(
@@ -1712,7 +1864,7 @@ def enumerate_dual_11(req: Dict[str, Any]) -> Tuple[List[ScoredCandidate], List[
                                 ],
                             }
                         )
-                mod = _default_mod_for_drink(drink_prefs) if drink_mod else None
+                mod = _default_mod_for_drink(drink_prefs, white_choice) if drink_mod else None
                 rl.append(
                     {
                         "round": white["id"],
@@ -1908,31 +2060,168 @@ def select_presented(
     req: Dict[str, Any],
     seed: Optional[int] = None,
 ) -> List[ScoredCandidate]:
-    """Build A/B/C presentation set: slot A = rank_only #1, rest from diversify pool."""
+    """Build the A/B/C presentation set under hard constraints (before weights).
+
+    硬约束（比分数和家族配额更先，本函数自己保证）：
+      1. 发出的各套主食码（all_main_codes，含双 1+1 两条腿；麦乐鸡不是主食）
+         互不相交；不再 out=[ranked[0]] 只按 rotationKey 去重。
+      2. 最近 historyWindowPicks 餐出现过的主食（1+1 任一条腿也算）不得进入
+         发出的三套，只要还存在不含这些主食的合法套餐；不够席位时宁可少给，
+         不用近期主食凑数（诊断写明）。
+      3. 小食轨：有替代时，不用最近 N 餐小食轨里的码（含第二小食）。
+      4. 家族配额让位于主食互斥；双 1+1 最多占 1 席，且两条腿都要过硬规则。
+      5. 真实上新留席：池子里只要有「真实上新且主食不在最近 N 餐」的组合，
+         发出的三套至少占一席，优先「上新小食/饮品 + 未点过主食」。
+
+    诊断写入 req["_presentedDiagnostics"]（含「今日无合法 1+1」说明）。
+    """
     if not ranked:
         return []
     sel = req.get("selection") or {}
-    present_count = int(sel.get("presentCount") or 3)
-    present_count = max(1, present_count)
+    present_count = max(1, int(sel.get("presentCount") or 3))
     rng = random.Random(seed)
-    pool = diversification_pool(ranked, req, rng)
-    out: List[ScoredCandidate] = [ranked[0]]
-    seen = {ranked[0].rotation_key}
-    for cand in pool:
-        if len(out) >= present_count:
+    recent_mains = recent_main_codes(req)
+    recent_sides = recent_side_codes(req)
+
+    def mains_of(c: ScoredCandidate) -> List[str]:
+        return all_main_codes(c)
+
+    def recent_main_hit(c: ScoredCandidate) -> bool:
+        if not recent_mains:
+            return False
+        codes = set(c.codes_flat()) | set(mains_of(c))
+        return bool(codes & recent_mains)
+
+    def fresh(c: ScoredCandidate) -> bool:
+        return not recent_main_hit(c)
+
+    def side_hit(c: ScoredCandidate) -> bool:
+        return bool(recent_sides) and bool(set(side_codes_of(c)) & recent_sides)
+
+    def is_dual(c: ScoredCandidate) -> bool:
+        return candidate_family(c) == "dual_1plus1"
+
+    chosen: List[ScoredCandidate] = []
+    taken: set = set()
+    dual_used = False
+
+    def legal(c: ScoredCandidate) -> bool:
+        if any(c is x for x in chosen):
+            return False
+        ms = mains_of(c)
+        if ms and set(ms) & taken:
+            return False
+        if is_dual(c) and dual_used:
+            return False
+        return True
+
+    def seat(c: ScoredCandidate) -> None:
+        nonlocal dual_used
+        chosen.append(c)
+        taken.update(mains_of(c))
+        dual_used = dual_used or is_dual(c)
+
+    fresh_pool = [c for c in ranked if fresh(c)]
+    excluded_recent = len(ranked) - len(fresh_pool)
+
+    new_pool = sorted(
+        [c for c in fresh_pool if c.meta.get("newSignals")],
+        key=lambda c: (
+            bool(c.meta.get("newOnMain")),
+            side_hit(c),
+            -c.score,
+            c.price_fen,
+            c.rotation_key,
+        ),
+    )
+    new_seat: Optional[ScoredCandidate] = None
+    top = ranked[0]
+
+    def top_would_block_all_new() -> bool:
+        if not new_pool or not fresh(top) or top.meta.get("newSignals"):
+            return False
+        top_mains = set(mains_of(top))
+        if not top_mains:
+            return False
+        return all(bool(set(mains_of(c)) & top_mains) for c in new_pool)
+
+    skip_top_for_new = top_would_block_all_new()
+
+    # 硬规则：池子里有新鲜真实上新时，呈现集必须含至少一席；先于头名入座
+    if new_pool:
+        for c in new_pool:
+            if legal(c):
+                new_seat = c
+                seat(c)
+                break
+
+    # 头名先入席：若会挡住全部上新组合则让位给上新席（宁牺牲头名也不丢上新硬规则）
+    if fresh(top) and legal(top) and not skip_top_for_new:
+        if not side_hit(top) or not any(
+            not side_hit(c) for c in fresh_pool if c is not top
+        ):
+            if top not in chosen:
+                seat(top)
+
+    # 补位：家族轮转顺序优先，再按名次；先避开近期小食轨，实在没有才放宽。
+    pool_seq = diversification_pool(ranked, req, rng)
+    in_seq = {id(c) for c in pool_seq}
+    pool_seq = pool_seq + [c for c in ranked if id(c) not in in_seq]
+    for allow_side_hit in (False, True):
+        for c in pool_seq:
+            if len(chosen) >= present_count:
+                break
+            if not fresh(c) or not legal(c):
+                continue
+            if not allow_side_hit and side_hit(c):
+                continue
+            seat(c)
+        if len(chosen) >= present_count:
             break
-        if cand.rotation_key in seen:
-            continue
-        seen.add(cand.rotation_key)
-        out.append(cand)
-    for cand in ranked:
-        if len(out) >= present_count:
-            break
-        if cand.rotation_key in seen:
-            continue
-        seen.add(cand.rotation_key)
-        out.append(cand)
-    return out[:present_count]
+
+    # 呈现顺序按名次（字母顺序由运行方决定，硬去重看集合）。
+    order = {id(c): i for i, c in enumerate(ranked)}
+    chosen.sort(key=lambda c: order.get(id(c), 10 ** 6))
+    if new_pool and new_seat is not None:
+        if present_count <= 1:
+            chosen = [new_seat]
+        elif new_seat not in chosen[:present_count]:
+            others = [c for c in chosen if c is not new_seat]
+            others.sort(key=lambda c: order.get(id(c), 10 ** 6))
+            chosen = ([new_seat] + others)[:present_count]
+            chosen.sort(key=lambda c: order.get(id(c), 10 ** 6))
+        else:
+            chosen = chosen[:present_count]
+    else:
+        chosen = chosen[:present_count]
+
+    # ---- 诊断 ----
+    notes: List[str] = []
+    dual_cands = [c for c in ranked if is_dual(c)]
+    dual_chosen = next((c for c in chosen if is_dual(c)), None)
+    if dual_chosen is None:
+        if not dual_cands:
+            notes.append("今日无合法 1+1：双 1+1 候选池为空（见 family diagnostics）")
+        elif all(not fresh(c) for c in dual_cands):
+            notes.append("今日无合法 1+1：候选 1+1 的主食（含两条腿）都在最近几餐里")
+        else:
+            notes.append("今日无合法 1+1：合法 1+1 与已选套餐主食冲突或席位不足")
+    if len(chosen) < present_count:
+        notes.append(
+            f"最近几餐主食硬规则下合法套餐不足 {present_count} 套："
+            f"宁可少给也不用近期主食凑数（按近期主食排除候选 {excluded_recent} 个）"
+        )
+    req["_presentedDiagnostics"] = {
+        "recentMainWindow": sorted(recent_mains),
+        "recentSideWindow": sorted(recent_sides),
+        "excludedByRecentMain": excluded_recent,
+        "realNewSeat": new_seat.rotation_key if new_seat is not None else None,
+        "dualSeat": dual_chosen.rotation_key if dual_chosen is not None else None,
+        "presentedCount": len(chosen),
+        "requestedCount": present_count,
+        "notes": notes,
+    }
+    return chosen
 
 
 def select_from_ranked(
@@ -2027,6 +2316,8 @@ def build_response(
         "drinkCodes": drink_codes,
         "isNew": bool(pick.meta.get("newSignals")),
         "newSignals": list(pick.meta.get("newSignals") or []),
+        "allMainCodes": all_main_codes(pick),
+        "unseenLabel": str(pick.meta.get("unseenLabel") or ""),
         "unseenMain": bool(pick.meta.get("unseenMain")),
         "unseenSide": bool(pick.meta.get("unseenSide")),
         "unseenDrink": bool(pick.meta.get("unseenDrink")),
@@ -2161,6 +2452,8 @@ def run(req: Dict[str, Any], seed: Optional[int] = None) -> Tuple[Dict[str, Any]
             "drinkCode": str(c.meta.get("primaryDrinkCode") or ""),
             "drinkCodes": list(c.meta.get("drinkCodes") or []),
             "newSignals": list(c.meta.get("newSignals") or []),
+            "allMainCodes": all_main_codes(c),
+            "unseenLabel": str(c.meta.get("unseenLabel") or ""),
             "novelty": (c.breakdown or {}).get("novelty"),
             "unseenMain": bool(c.meta.get("unseenMain")),
             "unseenSide": bool(c.meta.get("unseenSide")),
@@ -2235,6 +2528,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Pretty-print stdout JSON",
     )
+    p.add_argument(
+        "--as-of",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="History-window calendar anchor for replay (else seed/reservationDate/CST today)",
+    )
     return p.parse_args(argv)
 
 
@@ -2293,9 +2592,11 @@ def resolve_request(args: argparse.Namespace) -> Dict[str, Any]:
             raise SystemExit("--reset-history requires --history-file or profile historyPath")
         save_history_doc(hist_path, {"version": 2, "mains": [], "sides": [], "entries": []})
     req = apply_history_file(req, args.history_file)
-    # default window picks
+    # default window picks; historyWindowDays 是最长回看，不是清窗开关
     req.setdefault("historyWindowPicks", 5)
-    req.setdefault("historyWindowDays", 5)
+    req.setdefault("historyWindowDays", 14)
+    if getattr(args, "as_of", None):
+        req["asOf"] = str(args.as_of).strip()[:10]
     return req
 
 
@@ -2443,6 +2744,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # record_pick already refreshed req in-memory after previous round.
         if args.record_pick or args.history_file or req.get("historyPath"):
             apply_history_file(req, args.history_file or req.get("historyPath"))
+        if getattr(args, "as_of", None):
+            req["asOf"] = str(args.as_of).strip()[:10]
+        elif seed is not None:
+            req["seed"] = seed
         try:
             resp, rank_dump = run(req, seed=seed)
         except ContractError as exc:

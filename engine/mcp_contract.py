@@ -6,11 +6,26 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 
 class ContractError(ValueError):
     pass
+
+
+# 「真实上新」只认：标签整词为 上新/新品/首发/全新，或标签包含「上新」
+# （如「蘸酱炸鸡上新」）。「全新升级」「新升级」「全新海陆双全来袭」这类
+# 宣传语不算上新；「全新」必须整词匹配，禁止匹配子串「全新」。
+REAL_NEW_TAG_RE = re.compile(r"^(?:上新|新品|首发|全新)$|上新")
+
+
+def tag_is_real_new(tag: Any, rx: Optional["re.Pattern[str]"] = None) -> bool:
+    """True when a single menu/detail tag is a real 上新 signal."""
+    text = str(tag or "").strip()
+    if not text:
+        return False
+    pattern = rx if rx is not None else REAL_NEW_TAG_RE
+    return bool(pattern.search(text))
 
 
 def load_snapshot(path: Path) -> Any:

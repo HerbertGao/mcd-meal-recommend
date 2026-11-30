@@ -146,6 +146,9 @@ def needed_detail_codes(menu: Dict[str, Any], req: Mapping[str, Any], details: O
             codes.add(str(product["code"]))
     if "classic_three" in families:
         codes.update(bc.discover_classic_three_codes(menu, budget, details))
+    # 菜单上带真实上新标签的商品也要拉详情（如蘸酱炸鸡上新系列），
+    # 否则它们永远进不了池子；没有详情时不得假装能当完整一餐。
+    codes.update(bc.real_new_codes(menu, req.get("prefs") or {}))
     return sorted(c for c in codes if c)
 
 
@@ -300,8 +303,18 @@ def _build_request(
     menu_path: Path,
     details_dir: Path,
     exposure_path: Optional[str],
+    history_path: Optional[str] = None,
+    as_of: Optional[str] = None,
+    seed: Any = None,
 ) -> Dict[str, Any]:
     req = load_profile_request(profile)
+    if as_of:
+        req["asOf"] = str(as_of)[:10]
+    if seed is not None:
+        req["seed"] = seed
+    if history_path:
+        # 只读覆盖历史来源（如回放时指向别处的 lunch.json），不写回
+        score_lunch.apply_history_file(req, history_path)
     menu = normalize_menu(load_snapshot(menu_path), path=str(menu_path))
     details = _load_details_dir(details_dir)
     families = resolve_families(req)
@@ -312,7 +325,17 @@ def _build_request(
         families=families,
         budget_fen=int(req.get("budgetFen") or 3500),
     )
-    trimmed = bc.trim_candidates(cands, 100, families)
+    reserve_codes = bc.real_new_codes(menu, req.get("prefs") or {})
+    # 最近几餐的主食/小食轨在裁剪时软降权（不排除），保证池子里留有
+    # 未点过的主食/小食变体，供 select_presented 的硬规则挑选。
+    trimmed = bc.trim_candidates(
+        cands,
+        100,
+        families,
+        reserve_codes=reserve_codes,
+        avoid_mains=sorted(score_lunch.recent_main_codes(req)),
+        avoid_sides=sorted(score_lunch.recent_side_codes(req)),
+    )
     out = deepcopy(req)
     for k in list(out.keys()):
         if str(k).startswith("_"):
@@ -334,13 +357,29 @@ def _presented_response(cand: score_lunch.ScoredCandidate, ranked: List[score_lu
 
 
 def cmd_build_score_calc(args: argparse.Namespace) -> int:
-    req = _build_request(args.profile, Path(args.menu), Path(args.details_dir), args.exposure_path)
     seed = parse_run_seed(args.seed) if args.seed else None
+    as_of = str(getattr(args, "as_of", "") or "").strip() or None
+    req = _build_request(
+        args.profile,
+        Path(args.menu),
+        Path(args.details_dir),
+        args.exposure_path,
+        history_path=str(getattr(args, "history_file", "") or "") or None,
+        as_of=as_of,
+        seed=seed,
+    )
     warnings: List[str] = []
     passed: List[score_lunch.ScoredCandidate] = []
     for c in req.get("candidates") or []:
         if not isinstance(c, dict):
             continue
+        # sideCodes/drinkCodes 也要进 meta：四件套两轮小食（含新品小食码）
+        # 不能只靠 items 角色分类（新品码可能认成 other 而丢掉）
+        meta: Dict[str, Any] = {"primaryMainCode": c.get("primaryMainCode")}
+        if isinstance(c.get("sideCodes"), list):
+            meta["sideCodes"] = [str(x) for x in c["sideCodes"] if x]
+        if isinstance(c.get("drinkCodes"), list):
+            meta["drinkCodes"] = [str(x) for x in c["drinkCodes"] if x]
         cand = score_lunch.ScoredCandidate(
             rotation_key=str(c.get("rotationKey") or ""),
             human_summary=str(c.get("humanSummary") or ""),
@@ -348,7 +387,7 @@ def cmd_build_score_calc(args: argparse.Namespace) -> int:
             items=deepcopy(c.get("items") or []),
             tags=list(c.get("tags") or []),
             source="candidates",
-            meta={"primaryMainCode": c.get("primaryMainCode")},
+            meta=meta,
         )
         reason = score_lunch.hard_filter(cand, req)
         if reason:
@@ -359,6 +398,24 @@ def cmd_build_score_calc(args: argparse.Namespace) -> int:
     score_lunch.apply_exposure_rotation(passed, req)
     ranked = sorted(passed, key=lambda c: (-c.score, c.price_fen, c.rotation_key))
     presented_cands = score_lunch.select_presented(ranked, req, seed=seed)
+    presentation = req.get("_presentedDiagnostics") or {}
+    for note in presentation.get("notes") or []:
+        warnings.append(note)
+    family_diag = bc.explain_families(
+        req.get("mealDetails") or {},
+        req.get("menuSnapshot") or {},
+        req.get("prefs") or {},
+        req.get("candidateFamilies") or [],
+        int(req.get("budgetFen") or 3500),
+        req.get("candidates") or [],
+    )
+    dual_diag = family_diag.get("dual_1plus1")
+    if isinstance(dual_diag, dict):
+        dual_diag["presentedSeat"] = presentation.get("dualSeat")
+        if presentation.get("dualSeat"):
+            dual_diag.setdefault("info", []).append(
+                f"legal dual presented: {presentation['dualSeat']}"
+            )
     mode = str((req.get("selection") or {}).get("mode") or "rank_then_random")
     presented: List[Dict[str, Any]] = []
     for i, cand in enumerate(presented_cands):
@@ -376,6 +433,13 @@ def cmd_build_score_calc(args: argparse.Namespace) -> int:
         "primary": presented[0] if presented else None,
         "presented": presented,
         "rankedCount": len(ranked),
+        "presentation": presentation,
+        "familyDiagnostics": family_diag,
+        "newItemDiagnostics": bc.real_new_diagnostics(
+            req.get("menuSnapshot") or {},
+            req.get("mealDetails") or {},
+            req.get("prefs") or {},
+        ),
         "warnings": warnings,
     }
     score_path = out_dir / "score.json"
@@ -588,6 +652,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     bsc.add_argument("--menu", required=True)
     bsc.add_argument("--details-dir", required=True)
     bsc.add_argument("--exposure-path", default="")
+    bsc.add_argument(
+        "--history-file",
+        default="",
+        help="read-only history override (e.g. replay against another lunch.json)",
+    )
+    bsc.add_argument(
+        "--as-of",
+        dest="as_of",
+        default="",
+        help="request/run date YYYY-MM-DD for the history window; default: calendar --seed, else reservationDate, else Asia/Shanghai today",
+    )
     bsc.add_argument("--out-dir", required=True)
 
     mq = sub.add_parser("merge-quotes")
