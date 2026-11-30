@@ -202,7 +202,7 @@ python3 engine/exposure_log.py --file runs/history/exposure-lunch.json summary -
 | `build-score-calc` | build → score → `presented[]`（`presentCount` 默认 3，A=rank_only 第一，B/C 来自 diversify 池）→ `calc-requests/{A,B,C}.json` |
 | `merge-quotes` | 以 `calculate-price` 为唯一价源，经 `combo_edit.sync_snapshots` 合并三份快照 |
 | `promote` | 午餐内容确认后，从预约 `reservationDate` 缓存复制 menu+details 到 `reservationDate=""` |
-| `run-noon` | **一条命令**串联 `ingest-menu` → `check-menu` →（可选）`ingest-details` → `build-score-calc` → 写出 `estimate-card.json`（`估价`，未核价）。指纹命中用预热详情；未命中且未带 `--details-raw-dir` 时退出码 **1** 并输出 `need_details` 与 `productCodes`，由调用方再打一轮 `query-meal-detail`。支持 `--as-of` / `--history-file` / `--swap` + `--exposure-path`（换套重跑，只读曝光、不写曝光）。可选 `--timing-log` 在本进程内记录本地 stage，消灭 LLM 回合间空档。可选 `--write-pending` 写待发 JSON；`pending-lunch-recommend.json` 等同名泛路径若已有**另一天**的记录则拒绝覆盖。 |
+| `run-noon` | **一条命令**串联 `ingest-menu` → `check-menu` →（可选）`ingest-details` → `build-score-calc` → 写出 `estimate-card.json`（`估价`，未核价）。指纹命中用预热详情；未命中且未带 `--details-raw-dir` 时退出码 **1** 并输出 `need_details` 与 `productCodes`，由调用方再打一轮 `query-meal-detail`。支持 `--as-of` / `--history-file`；**`--exposure-path` 初轮即可只读**（`apply_exposure_rotation`，文件缺失时 JSON 带 `exposurePathMissing`）；`--swap` 为重跑标记。可选 `--timing-log` 在本进程内记录本地 stage，消灭 LLM 回合间空档。可选 `--write-pending` 写待发 JSON；泛路径跨日不覆盖；任一路径若已有 `orderId` / `orderCreated` 则拒绝覆盖。 |
 
 ### 11:50 例程建议（外部 MCP + 本仓库）
 
@@ -219,8 +219,9 @@ python3 engine/recommend_run.py run-noon \
   --prewarm-dir runs/prewarm/2026-11-30 \
   --cache-root runs/cache \
   --out-dir runs/noon/2026-11-30 \
+  --exposure-path runs/history/exposure-lunch.json \
   --timing-log runs/timings/lunch-20261130.jsonl \
-  --write-pending runs/noon/2026-11-30/pending-lunch-recommend.json
+  --write-pending runs/noon/2026-11-30/pending-lunch-recommend-20261130.json
 ```
 
 3. 若退出码 **1** 且 stdout 为 `{"status":"need_details", "productCodes":[...]}`：调用方按列表 **至多一轮** `query-meal-detail`，写入目录后 **原命令重跑** 并加 `--details-raw-dir <dir>`。
@@ -228,7 +229,7 @@ python3 engine/recommend_run.py run-noon \
 5. 用户确认要点其中一套后，调用方再对该套做一次 `calculate-price`，必要时 `merge-quotes`；**永不**自动 `create-order`。
 6. 用户说换套 / 改一下且曝光日志已记 `skip`/`swap` 后：同一 `run-noon` 加 `--swap --exposure-path runs/history/exposure-lunch.json`（仍走 `build-score-calc`，禁止手选）。
 
-曝光写入不在 build/score 内完成；例程在用户看到菜单后再记 exposure。`run-noon` **默认不传** `--exposure-path`（初轮推荐）；`--swap` 时才读取曝光日志做轮换。
+曝光写入不在 build/score 内完成；例程在用户看到菜单后再记 exposure。`run-noon` **只读** `--exposure-path`（初轮与 `--swap` 均可传，用于 `apply_exposure_rotation`）；文件不存在时 stdout 会带 `exposurePathMissing`。待发文件建议用**带日期**路径，避免误盖已有订单的 pending。
 
 价不得预热：预热只含菜单/详情；**初轮卡片**只有估价。`calculate-price` 仅在用户确认要点的那一套之后由调用方发起。
 

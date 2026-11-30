@@ -12,6 +12,7 @@ ENGINE = ROOT / "engine"
 EXAMPLES = ENGINE / "examples"
 sys.path.insert(0, str(ENGINE))
 
+import exposure_log  # noqa: E402
 import recommend_run  # noqa: E402
 import score_lunch  # noqa: E402
 
@@ -274,6 +275,166 @@ class RunNoonPipelineTest(unittest.TestCase):
             req_probe = recommend_run.load_profile_request("lunch")
             score_lunch.apply_history_file(req_probe, str(hist_path))
             self.assertIn("1120", score_lunch.recent_main_codes(req_probe))
+
+    def _run_noon(
+        self,
+        base: Path,
+        prewarm: Path,
+        noon_path: Path,
+        out: Path,
+        *,
+        exposure_path: str = "",
+        write_pending: str = "",
+    ):
+        cmd = [
+            sys.executable,
+            str(ENGINE / "recommend_run.py"),
+            "run-noon",
+            "--profile",
+            "lunch",
+            "--query-meals-raw",
+            str(noon_path),
+            "--seed",
+            "20261130",
+            "--as-of",
+            "2026-11-30",
+            "--cache-root",
+            str(base / "cache2"),
+            "--prewarm-dir",
+            str(prewarm),
+            "--out-dir",
+            str(out),
+        ]
+        if exposure_path:
+            cmd += ["--exposure-path", exposure_path]
+        if write_pending:
+            cmd += ["--write-pending", write_pending]
+        proc = subprocess.run(cmd, capture_output=True, text=True, cwd=str(ENGINE))
+        body = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.stdout.strip() else {}
+        return proc, body
+
+    def test_first_run_reads_exposure_path_without_writing_log(self):
+        menu = load(EXAMPLES / "fixtures" / "menu.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            prewarm = self._seed_prewarm(base, wrap_menu(menu))
+            noon_path = base / "noon.json"
+            noon_path.write_text(json.dumps(wrap_menu(menu, trace="t-exp")), encoding="utf-8")
+            out_plain = base / "out-plain"
+            proc_plain, _ = self._run_noon(base, prewarm, noon_path, out_plain)
+            self.assertEqual(proc_plain.returncode, 0, proc_plain.stderr)
+            plain_score = load(out_plain / "score.json")
+            target = (plain_score.get("presented") or [{}])[0]
+            rk = str(target.get("rotationKey") or "")
+            plain_row_score = float(target.get("score") or 0)
+            exp_path = base / "exposure.json"
+            for seq in range(5):
+                exposure_log.record(
+                    str(exp_path),
+                    {
+                        "kind": "exposure",
+                        "rotationKey": rk,
+                        "at": "2026-11-30T11:00:00+08:00",
+                        "date": "2026-11-30",
+                        "storeCode": "400001",
+                        "dining": "eat-in",
+                        "mealPeriod": "lunch",
+                        "seq": seq,
+                    },
+                )
+                exposure_log.record(
+                    str(exp_path),
+                    {
+                        "kind": "skip",
+                        "rotationKey": rk,
+                        "at": "2026-11-30T11:05:00+08:00",
+                        "date": "2026-11-30",
+                        "storeCode": "400001",
+                        "dining": "eat-in",
+                        "mealPeriod": "lunch",
+                        "seq": seq,
+                    },
+                )
+            mtime_before = exp_path.stat().st_mtime
+            out_exp = base / "out-exp"
+            proc_exp, body = self._run_noon(base, prewarm, noon_path, out_exp, exposure_path=str(exp_path))
+            self.assertEqual(proc_exp.returncode, 0, proc_exp.stderr)
+            self.assertTrue(body.get("exposureRead"))
+            self.assertEqual(body.get("exposurePathUsed"), str(exp_path))
+            self.assertAlmostEqual(exp_path.stat().st_mtime, mtime_before, places=0)
+            exp_score = load(out_exp / "score.json")
+            exp_row = (exp_score.get("presented") or [{}])[0]
+            self.assertNotEqual(exp_row.get("rotationKey"), rk)
+
+    def test_resolve_exposure_path_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing, meta_missing = recommend_run.resolve_exposure_path(str(Path(tmp) / "nope.json"))
+            self.assertEqual(missing, "")
+            self.assertTrue(meta_missing.get("exposurePathMissing"))
+            path = Path(tmp) / "ok.json"
+            path.write_text('{"version":1,"events":[]}', encoding="utf-8")
+            used, meta_ok = recommend_run.resolve_exposure_path(str(path))
+            self.assertEqual(used, str(path))
+            self.assertTrue(meta_ok.get("exposureRead"))
+
+    def test_exposure_path_missing_reported(self):
+        menu = load(EXAMPLES / "fixtures" / "menu.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            prewarm = self._seed_prewarm(base, wrap_menu(menu))
+            noon_path = base / "noon.json"
+            noon_path.write_text(json.dumps(wrap_menu(menu, trace="t-miss-exp")), encoding="utf-8")
+            out = base / "out"
+            proc, body = self._run_noon(
+                base,
+                prewarm,
+                noon_path,
+                out,
+                exposure_path=str(base / "no-such-exposure.json"),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(body.get("exposurePathMissing"))
+            self.assertFalse(body.get("exposureRead"))
+
+    def test_write_pending_refuses_locked_order(self):
+        menu = load(EXAMPLES / "fixtures" / "menu.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            prewarm = self._seed_prewarm(base, wrap_menu(menu))
+            noon_path = base / "noon.json"
+            noon_path.write_text(json.dumps(wrap_menu(menu, trace="t-pend")), encoding="utf-8")
+            dated = base / "pending-lunch-recommend-20261129.json"
+            dated.write_text(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "generatedAt": "2026-11-29T12:00:00+08:00",
+                        "seed": 20261129,
+                        "orderCreated": True,
+                        "orderId": "ord-123",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out = base / "out"
+            proc, body = self._run_noon(base, prewarm, noon_path, out, write_pending=str(dated))
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("pending", body)
+            kept = load(dated)
+            self.assertTrue(kept.get("orderCreated"))
+            self.assertEqual(kept.get("orderId"), "ord-123")
+
+    def test_write_pending_generic_other_day_refused(self):
+        payload = {"generatedAt": "2026-11-28T12:00:00+08:00", "seed": 20261128}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pending-lunch-recommend.json"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            ok, msg = recommend_run.write_pending_if_allowed(
+                path, {"generatedAt": "2026-11-30T12:00:00+08:00", "seed": 20261130}, seed=20261130
+            )
+            self.assertFalse(ok)
+            self.assertIn("existing day", msg)
+            self.assertEqual(load(path)["seed"], 20261128)
 
 
 if __name__ == "__main__":

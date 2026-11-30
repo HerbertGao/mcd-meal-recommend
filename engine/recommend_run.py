@@ -627,23 +627,45 @@ def _pending_day_key(payload: Mapping[str, Any], seed: Optional[int]) -> str:
     return ""
 
 
-def write_pending_if_allowed(path: Path, payload: Mapping[str, Any], *, seed: Optional[int]) -> Tuple[bool, str]:
-    """Refuse overwriting a generic pending file that belongs to another day."""
-    if path.name not in GENERIC_PENDING_BASENAMES:
-        _write_json(path, payload)
-        return True, str(path)
+def _pending_has_locked_order(existing: Mapping[str, Any]) -> bool:
+    if existing.get("orderCreated") is True:
+        return True
+    return bool(str(existing.get("orderId") or "").strip())
+
+
+def resolve_exposure_path(spec: str) -> Tuple[str, Dict[str, Any]]:
+    """Map CLI --exposure-path to build input; read-only, never records exposure."""
+    text = str(spec or "").strip()
+    meta: Dict[str, Any] = {
+        "exposurePathRequested": text or None,
+        "exposurePathUsed": None,
+        "exposureRead": False,
+    }
+    if not text:
+        return "", meta
+    path = Path(text)
     if not path.is_file():
-        _write_json(path, payload)
-        return True, str(path)
-    try:
-        existing = _load_json(path)
-    except (OSError, ValueError):
-        _write_json(path, payload)
-        return True, str(path)
-    new_day = _pending_day_key(payload, seed)
-    old_day = _pending_day_key(existing if isinstance(existing, dict) else {}, existing.get("seed") if isinstance(existing, dict) else None)
-    if new_day and old_day and new_day != old_day:
-        return False, f"refusing to overwrite {path.name}: existing day {old_day} != {new_day}"
+        meta["exposurePathMissing"] = True
+        return "", meta
+    meta["exposurePathUsed"] = str(path)
+    meta["exposureRead"] = True
+    return str(path), meta
+
+
+def write_pending_if_allowed(path: Path, payload: Mapping[str, Any], *, seed: Optional[int]) -> Tuple[bool, str]:
+    """Refuse overwrite when an order exists, or generic pending is for another day."""
+    if path.is_file():
+        try:
+            existing = _load_json(path)
+        except (OSError, ValueError):
+            existing = None
+        if isinstance(existing, dict) and _pending_has_locked_order(existing):
+            return False, f"refusing to overwrite {path.name}: existing order (orderId/orderCreated)"
+        if path.name in GENERIC_PENDING_BASENAMES and isinstance(existing, dict):
+            new_day = _pending_day_key(payload, seed)
+            old_day = _pending_day_key(existing, existing.get("seed"))
+            if new_day and old_day and new_day != old_day:
+                return False, f"refusing to overwrite {path.name}: existing day {old_day} != {new_day}"
     _write_json(path, payload)
     return True, str(path)
 
@@ -657,7 +679,7 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
     seed = parse_run_seed(args.seed)
     as_of = str(getattr(args, "as_of", "") or "").strip() or None
     swap = bool(getattr(args, "swap", False))
-    exposure = str(args.exposure_path or "").strip() if swap else ""
+    exposure, exposure_meta = resolve_exposure_path(str(getattr(args, "exposure_path", "") or ""))
 
     timer: Optional[StageTimer] = None
     if getattr(args, "timing_log", ""):
@@ -813,6 +835,8 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
         "estimateCard": str(out_dir / "estimate-card.json"),
         "presented": len(score_doc.get("presented") or []),
         "detailsDir": str(details_dir),
+        "runKind": run_kind,
+        **exposure_meta,
     }
     if pending_path:
         result["pending"] = pending_path
@@ -989,7 +1013,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     rn.add_argument("--prewarm-dir", required=True)
     rn.add_argument("--history-file", default="", help="read-only history override")
     rn.add_argument("--as-of", dest="as_of", default="", help="YYYY-MM-DD history window anchor")
-    rn.add_argument("--exposure-path", default="", help="read on --swap only; never records exposure")
+    rn.add_argument(
+        "--exposure-path",
+        default="",
+        help="read-only exposure log for apply_exposure_rotation (first run and --swap); never records",
+    )
     rn.add_argument("--details-raw-dir", default="", help="optional query-meal-detail JSON directory for one retry")
     rn.add_argument("--reservation-date", default="", help="cache key override for ingest steps")
     rn.add_argument("--timing-log", default="", help="optional StageTimer JSONL path")
