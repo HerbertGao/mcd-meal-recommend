@@ -2,7 +2,7 @@
 """Offline lunch recommend run orchestration (no MCP calls).
 
 Ingests MCP tool results from caller-written files, chains build/score/calc-request
-generation, checks prewarm fingerprints, merges calculate-price snapshots, and
+generation, checks prewarm detail coverage, merges calculate-price snapshots, and
 offers ``run-noon`` to execute ingest → check → build → 估价 card in one process.
 """
 
@@ -107,6 +107,60 @@ def parse_run_seed(spec: str) -> int:
     if re.match(r"^\d{8}$", text):
         return int(text)
     return int(text)
+
+
+def reference_day_cst(*, as_of: Optional[str] = None) -> str:
+    """Calendar day (Asia/Shanghai) for same-day prewarm reuse (not RNG seed)."""
+    if as_of:
+        return str(as_of).strip()[:10]
+    return datetime.now(CST).date().isoformat()
+
+
+def _cst_calendar_day_from_iso(text: str) -> Optional[str]:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        if raw.endswith("Z"):
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        else:
+            parsed = datetime.fromisoformat(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=CST)
+        else:
+            parsed = parsed.astimezone(CST)
+        return parsed.date().isoformat()
+    except ValueError:
+        return raw[:10] if len(raw) >= 10 else None
+
+
+def prewarm_day_from_manifest(manifest: Mapping[str, Any]) -> Optional[str]:
+    for key in ("ingestedAt", "prewarmAt", "writtenAt"):
+        day = _cst_calendar_day_from_iso(str(manifest.get(key) or ""))
+        if day:
+            return day
+    return None
+
+
+def list_prewarm_combo_files(prewarm_dir: Path) -> List[str]:
+    return sorted(p.stem for p in prewarm_dir.glob("*.json") if p.stem and p.name not in PREWARM_ARTIFACT_JSON)
+
+
+def topup_codes_after_failed_build(
+    menu: Mapping[str, Any],
+    req: Mapping[str, Any],
+    details_dir: Path,
+    raw_dirs: Optional[Sequence[Path]],
+) -> List[str]:
+    """Smallest follow-up fetch list when the candidate pool cannot present A/B/C."""
+    needed = needed_detail_codes(dict(menu), req)
+    missing = missing_detail_codes(details_dir, needed, raw_dirs=raw_dirs)
+    if not missing:
+        return []
+    prefs = req.get("prefs") or {}
+    new_only = set(bc.real_new_codes(menu, prefs))
+    blocking = sorted(c for c in missing if c not in new_only)
+    return blocking if blocking else sorted(missing)
 
 
 def calc_payload_from_file(raw_doc: Any) -> Tuple[Dict[str, Any], Optional[str]]:
@@ -250,36 +304,78 @@ def _prewarm_manifest(prewarm_dir: Path) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def evaluate_prewarm_match(prewarm_dir: Path, noon_menu: Mapping[str, Any]) -> Dict[str, Any]:
-    """Compare noon slim menu with prewarm manifest; no MCP."""
-    noon_fp = stable_menu_fingerprint(dict(noon_menu))
+def _prewarm_details_raw_dir(prewarm_dir: Path) -> Optional[Path]:
+    for name in ("details-raw", "detail-raw"):
+        candidate = prewarm_dir / name
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _resolve_raw_detail_dirs(prewarm_dir: Path, explicit: Optional[Path]) -> List[Path]:
+    """CLI raw dir first, then prewarm ``details-raw`` / ``detail-raw`` (read-only)."""
+    out: List[Path] = []
+    if explicit is not None:
+        out.append(explicit)
+    prewarm_raw = _prewarm_details_raw_dir(prewarm_dir)
+    if prewarm_raw is not None and prewarm_raw not in out:
+        out.append(prewarm_raw)
+    return out
+
+
+def evaluate_prewarm_match(
+    prewarm_dir: Path,
+    noon_menu: Mapping[str, Any],
+    *,
+    req: Mapping[str, Any],
+    raw_dirs: Optional[Sequence[Path]] = None,
+    reference_day: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Decide whether same-day prewarm combo files are reusable; no MCP, no fingerprint gate.
+
+    ``menuFingerprint`` is noon manifest/cache metadata only. Reuse requires
+    ``manifest.json`` whose ``ingestedAt`` calendar day equals ``reference_day``
+    (Asia/Shanghai). Missing noon-needed codes are reported as ``deferredNeededCodes``
+    but do not force refetch while the prewarm is same-day.
+    """
+    menu_fp = stable_menu_fingerprint(dict(noon_menu))
     manifest = _prewarm_manifest(prewarm_dir)
     if not manifest:
-        return {"status": "fallback", "reason": "no_prewarm_manifest", "menuFingerprint": noon_fp}
-    prewarm_fp = str(manifest.get("menuFingerprint") or "")
-    if not prewarm_fp or prewarm_fp != noon_fp:
+        return {"status": "fallback", "reason": "no_prewarm_manifest", "menuFingerprint": menu_fp}
+    ref_day = reference_day or reference_day_cst()
+    prewarm_day = prewarm_day_from_manifest(manifest)
+    if not prewarm_day:
         return {
             "status": "fallback",
-            "reason": "fingerprint_mismatch",
-            "menuFingerprint": noon_fp,
-            "prewarmFingerprint": prewarm_fp,
+            "reason": "prewarm_day_unknown",
+            "menuFingerprint": menu_fp,
+            "referenceDay": ref_day,
         }
-    needed_path = prewarm_dir / "needed-details.json"
-    needed: List[str] = []
-    if needed_path.is_file():
-        doc = _load_json(needed_path)
-        needed = list(doc.get("productCodes") or [])
-    elif manifest.get("neededDetails"):
-        needed = list(manifest.get("neededDetails") or [])
-    missing = [code for code in needed if not (prewarm_dir / f"{code}.json").is_file()]
-    if missing:
+    if prewarm_day != ref_day:
         return {
-            "status": "topup",
-            "menuFingerprint": noon_fp,
-            "missingProductCodes": missing,
-            "productCodes": needed,
+            "status": "fallback",
+            "reason": "prewarm_not_today",
+            "menuFingerprint": menu_fp,
+            "prewarmDay": prewarm_day,
+            "referenceDay": ref_day,
         }
-    return {"status": "hit", "menuFingerprint": noon_fp, "productCodes": needed}
+    needed = needed_detail_codes(dict(noon_menu), req)
+    dirs = list(raw_dirs or [])
+    if not dirs:
+        prewarm_raw = _prewarm_details_raw_dir(prewarm_dir)
+        if prewarm_raw is not None:
+            dirs = [prewarm_raw]
+    missing = missing_detail_codes(prewarm_dir, needed, raw_dirs=dirs or None)
+    on_disk = list_prewarm_combo_files(prewarm_dir)
+    return {
+        "status": "hit",
+        "menuFingerprint": menu_fp,
+        "prewarmDay": prewarm_day,
+        "referenceDay": ref_day,
+        "productCodes": on_disk,
+        "neededProductCodes": needed,
+        "deferredNeededCodes": missing,
+    }
 
 
 def cmd_check_menu(args: argparse.Namespace) -> int:
@@ -289,15 +385,22 @@ def cmd_check_menu(args: argparse.Namespace) -> int:
     except ContractError as exc:
         print(json.dumps({"status": "unusable", "reason": str(exc)}, ensure_ascii=False))
         return 2
-    body = evaluate_prewarm_match(Path(args.prewarm_dir), noon_menu)
+    raw_arg = str(getattr(args, "details_raw_dir", "") or "").strip()
+    explicit_raw = Path(raw_arg) if raw_arg else None
+    prewarm_dir = Path(args.prewarm_dir)
+    req = load_profile_request(args.profile)
+    raw_dirs = _resolve_raw_detail_dirs(prewarm_dir, explicit_raw)
+    as_of = str(getattr(args, "as_of", "") or "").strip() or None
+    ref_day = reference_day_cst(as_of=as_of)
+    body = evaluate_prewarm_match(
+        prewarm_dir, noon_menu, req=req, raw_dirs=raw_dirs or None, reference_day=ref_day
+    )
     status = str(body.get("status") or "")
     print(json.dumps(body, ensure_ascii=False))
     if status == "unusable":
         return 2
     if status == "hit":
         return 0
-    if status == "topup":
-        return 1
     return 2
 
 
@@ -569,36 +672,44 @@ def missing_detail_codes(
     codes: Sequence[str],
     *,
     raw_dir: Optional[Path] = None,
+    raw_dirs: Optional[Sequence[Path]] = None,
 ) -> List[str]:
     """Codes still required for run-noon: on-disk combo details, or unfetched / unusable raw.
 
-    When ``raw_dir`` is set (``--details-raw-dir``), a fetched 上新 single whose detail
-  has ``rounds: []`` satisfies the need without writing a combo-shaped file into
-    ``details_dir``. Other malformed raw payloads remain missing (never silent skip).
-    """
+    When a raw directory is in play, a fetched 上新 single whose detail has
+    ``rounds: []`` satisfies the need without writing a combo-shaped file into
+    ``details_dir``. Combo payloads only in raw (not ingested) remain missing.
+  """
+    dirs: List[Path] = []
+    if raw_dirs:
+        dirs.extend(raw_dirs)
+    elif raw_dir is not None:
+        dirs.append(raw_dir)
     missing: List[str] = []
     for code in codes:
         if (details_dir / f"{code}.json").is_file():
             continue
-        if raw_dir is None:
+        if not dirs:
             missing.append(code)
             continue
-        raw_path = raw_dir / f"{code}.json"
-        detail, err = _detail_payload_from_raw(raw_path)
-        if err == "missing":
-            missing.append(code)
+        satisfied_empty = False
+        for rd in dirs:
+            raw_path = rd / f"{code}.json"
+            detail, err = _detail_payload_from_raw(raw_path)
+            if err == "missing":
+                continue
+            if err or not isinstance(detail, dict):
+                continue
+            if detail_is_fetched_single_empty_rounds(detail):
+                satisfied_empty = True
+                break
+            try:
+                rounds_of(detail, path=str(raw_path))
+            except ContractError:
+                continue
+            # Valid combo in raw but not on disk — still missing until ingest.
+        if satisfied_empty:
             continue
-        if err or not isinstance(detail, dict):
-            missing.append(code)
-            continue
-        if detail_is_fetched_single_empty_rounds(detail):
-            continue
-        try:
-            rounds_of(detail, path=str(raw_path))
-        except ContractError:
-            missing.append(code)
-            continue
-        # Combo detail in raw but absent on disk (ingest not run or failed).
         missing.append(code)
     return missing
 
@@ -795,45 +906,34 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
     manifest = _load_json(out_dir / "manifest.json")
     menu_fp = str(manifest.get("menuFingerprint") or stable_menu_fingerprint(noon_menu))
 
+    req = load_profile_request(args.profile)
+
+    details_raw_dir = str(getattr(args, "details_raw_dir", "") or "").strip()
+    explicit_raw = Path(details_raw_dir) if details_raw_dir else None
+    raw_detail_dirs = _resolve_raw_detail_dirs(prewarm_dir, explicit_raw)
+
+    ref_day = reference_day_cst(as_of=as_of)
+
     def do_check_menu() -> Dict[str, Any]:
-        return evaluate_prewarm_match(prewarm_dir, noon_menu)
+        return evaluate_prewarm_match(
+            prewarm_dir, noon_menu, req=req, raw_dirs=raw_detail_dirs or None, reference_day=ref_day
+        )
 
     check = stage("check-menu", do_check_menu)
     check_status = str(check.get("status") or "fallback")
+    same_day_prewarm = check_status == "hit"
 
     needed_doc = _load_json(out_dir / "needed-details.json")
     needed_all = list(needed_doc.get("productCodes") or [])
-    details_dir = prewarm_dir
-    missing: List[str] = []
+    details_dir = prewarm_dir if same_day_prewarm else out_dir
 
-    details_raw_dir = str(getattr(args, "details_raw_dir", "") or "").strip()
-    raw_details_dir = Path(details_raw_dir) if details_raw_dir else None
-
-    if check_status == "hit":
-        details_dir = prewarm_dir
-        missing = missing_detail_codes(
-            details_dir,
-            list(check.get("productCodes") or needed_all),
-            raw_dir=raw_details_dir,
-        )
-    elif check_status == "topup":
-        details_dir = prewarm_dir
-        missing = missing_detail_codes(
-            details_dir,
-            list(check.get("missingProductCodes") or []),
-            raw_dir=raw_details_dir,
-        )
-    else:
-        details_dir = out_dir
-        missing = missing_detail_codes(details_dir, needed_all, raw_dir=raw_details_dir)
-
-    if missing and details_raw_dir:
+    if explicit_raw is not None:
         ingest_det = argparse.Namespace(
             profile=args.profile,
-            raw_dir=details_raw_dir,
+            raw_dir=explicit_raw,
             menu_fingerprint=menu_fp,
             cache_root=args.cache_root,
-            out_dir=str(details_dir if check_status == "hit" or check_status == "topup" else out_dir),
+            out_dir=str(details_dir),
             reservation_date=str(getattr(args, "reservation_date", "") or ""),
         )
 
@@ -852,24 +952,22 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
             if timer:
                 timer.finish(status="ingest_details_failed")
             return 2
-        if check_status == "fallback":
-            details_dir = Path(ingest_det.out_dir)
-        pool = needed_all if check_status == "fallback" else missing
-        missing = missing_detail_codes(details_dir, pool, raw_dir=raw_details_dir)
 
-    if missing:
-        body = {
-            "status": "need_details",
-            "menuFingerprint": menu_fp,
-            "checkMenu": check_status,
-            "productCodes": sorted(set(missing)),
-            "detailsDir": str(details_dir),
-            "menuSlim": str(out_dir / "menu-slim.json"),
-        }
-        print(json.dumps(body, ensure_ascii=False))
-        if timer:
-            timer.finish(status="need_details")
-        return 1
+    if not same_day_prewarm:
+        missing = missing_detail_codes(details_dir, needed_all, raw_dirs=raw_detail_dirs or None)
+        if missing:
+            body = {
+                "status": "need_details",
+                "menuFingerprint": menu_fp,
+                "checkMenu": check_status,
+                "productCodes": sorted(set(missing)),
+                "detailsDir": str(details_dir),
+                "menuSlim": str(out_dir / "menu-slim.json"),
+            }
+            print(json.dumps(body, ensure_ascii=False))
+            if timer:
+                timer.finish(status="need_details")
+            return 1
 
     bsc_args = argparse.Namespace(
         profile=args.profile,
@@ -887,6 +985,22 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
 
     build_rc = stage("build-score-calc", do_build_score_calc)
     if build_rc != 0:
+        topup = topup_codes_after_failed_build(noon_menu, req, details_dir, raw_detail_dirs or None)
+        if topup:
+            body = {
+                "status": "need_details",
+                "reason": "empty_or_weak_candidate_pool",
+                "menuFingerprint": menu_fp,
+                "checkMenu": check_status,
+                "productCodes": topup,
+                "detailsDir": str(details_dir),
+                "menuSlim": str(out_dir / "menu-slim.json"),
+                **exposure_meta,
+            }
+            print(json.dumps(body, ensure_ascii=False))
+            if timer:
+                timer.finish(status="need_details")
+            return 1
         body = {
             "status": "build_score_calc_failed",
             "exitCode": build_rc,
@@ -935,6 +1049,8 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
         "runKind": run_kind,
         **exposure_meta,
     }
+    if check.get("deferredNeededCodes"):
+        result["deferredNeededCodes"] = check.get("deferredNeededCodes")
     if pending_path:
         result["pending"] = pending_path
     if pending_refused:
@@ -1066,6 +1182,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     cm.add_argument("--profile", required=True)
     cm.add_argument("--raw", required=True, help="noon query-meals write_to_file")
     cm.add_argument("--prewarm-dir", required=True)
+    cm.add_argument("--details-raw-dir", default="", help="optional query-meal-detail JSON directory")
+    cm.add_argument("--as-of", dest="as_of", default="", help="YYYY-MM-DD reference day for same-day prewarm")
 
     bsc = sub.add_parser("build-score-calc")
     bsc.add_argument("--profile", required=True)

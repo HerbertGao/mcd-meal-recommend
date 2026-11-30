@@ -119,7 +119,7 @@ python3 engine/mcp_cache.py stats
 python3 engine/mcp_cache.py prune
 ```
 
-**稳定菜单指纹**：午间复用与详情键绑定使用 `mcp_cache.stable_menu_fingerprint(menu)`（剥离 `fetchedAt` / `apiDatetime` / `traceId` 等信封字段）。`mcp_cache.fingerprint` 仍用于单条缓存条目的 payload 完整性校验；不要把带时间戳的整包 slim 直接当午间命中依据。
+**稳定菜单指纹**：`ingest-menu` manifest、`needed-details.json` 与详情 `mcp_cache` 键使用 `mcp_cache.stable_menu_fingerprint(menu)`（剥离 `fetchedAt` / `apiDatetime` / `traceId` 等信封字段）。午间 `check-menu` / `run-noon` 不再用指纹对比决定是否复用预热 `{code}.json`；`mcp_cache.fingerprint` 仍用于单条缓存条目的 payload 完整性校验。
 
 `menuFingerprint` 是详情缓存键的一部分。缺省指纹会被拒绝，不能当成通配。两份菜单的详情落在不同目录，读取另一份菜单得到 `missing`，不会返回上一份详情；若文件里的指纹与查找键不一致，结果是 `context_changed`。
 
@@ -198,11 +198,11 @@ python3 engine/exposure_log.py --file runs/history/exposure-lunch.json summary -
 |---|---|
 | `ingest-menu` |  unwrap 信封 → slim → `stable_menu_fingerprint` → `needed-details.json` + manifest → `mcp_cache put`；可选 `--reservation-date` 覆盖缓存键（预热 `YYYY-MM-DD 12:00`） |
 | `ingest-details` | 按稳定指纹写入详情缓存；SKU 来自当日菜单 `discover_*`，硬编码仅退路；同样支持 `--reservation-date` |
-| `check-menu` | 午间 live 菜单与预热指纹比对：0=可复用，1=缺详情需补拉，2=预热不可用（全量 fallback） |
+| `check-menu` | 比对预热 `ingestedAt` 是否为参考日（`--as-of` 或当日 CST）：0=当日预热可复用（`deferredNeededCodes` 仅观测），2=无 manifest / 非当日 / 未知日期 |
 | `build-score-calc` | build → score → `presented[]`（`presentCount` 默认 3，A=rank_only 第一，B/C 来自 diversify 池）→ `calc-requests/{A,B,C}.json` |
 | `merge-quotes` | 以 `calculate-price` 为唯一价源，经 `combo_edit.sync_snapshots` 合并三份快照 |
 | `promote` | 午餐内容确认后，从预约 `reservationDate` 缓存复制 menu+details 到 `reservationDate=""` |
-| `run-noon` | **一条命令**串联 `ingest-menu` → `check-menu` →（可选）`ingest-details` → `build-score-calc` → 写出 `estimate-card.json`（`估价`，未核价）。指纹命中用预热详情；未命中且未带 `--details-raw-dir` 时退出码 **1** 并输出 `need_details` 与 `productCodes`，由调用方再打一轮 `query-meal-detail`。带 `--details-raw-dir` 时：套餐详情仍须 `ingest-details` 落盘；**上新单品**若 raw 已为 `rounds: []` 的已拉取详情，视为已满足、不写入 `details_dir`，且不再列入 `need_details`；未拉取或契约损坏（非空 rounds 以外的错误）的码仍报 `need_details`。支持 `--as-of` / `--history-file`；**`--exposure-path` 初轮即可只读**（`apply_exposure_rotation`，文件缺失时 JSON 带 `exposurePathMissing`）；`--swap` 为重跑标记。可选 `--timing-log` 在本进程内记录本地 stage，消灭 LLM 回合间空档。可选 `--write-pending` 镜像同内容到待发路径；拒绝覆盖时 stdout 为 `status: ok_pending_refused` + `pendingWriteRefused`（仍以 `estimateCard` 为准）。 |
+| `run-noon` | **一条命令**串联 `ingest-menu` → `check-menu` →（可选）`ingest-details` → `build-score-calc` → 写出 `estimate-card.json`（`估价`，未核价）。当日预热直接复用 `{code}.json`，不因午盘 `needed_detail_codes` 变大而全量补拉；`build-score-calc` 产出不了合理 A/B/C 时退出 **1** `need_details`，`productCodes` 为最小阻塞套餐码（上新单品仍可 `--details-raw-dir` + `rounds:[]` 满足、不落盘 combo）。非当日或无预热走全量缺失列表。支持 `--as-of` / `--history-file`；**`--exposure-path` 初轮即可只读**；`--swap` 为重跑标记。可选 `--timing-log`、`--write-pending`。 |
 
 ### 11:50 例程建议（外部 MCP + 本仓库）
 
