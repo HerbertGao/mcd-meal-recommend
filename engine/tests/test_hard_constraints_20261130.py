@@ -1030,6 +1030,14 @@ class RequestAsOfDateTest(unittest.TestCase):
         )
         self.assertEqual(keys_later, set())
 
+        future_track = track + [
+            {"code": "8888", "at": "2026-12-05T12:00:00+08:00", "rotationKey": "future"},
+        ]
+        replay_noon = {**base, "asOf": "2026-11-30", "historyTracks": {"mains": future_track}}
+        codes_replay = {c for c, _ in sl.recent_track_codes(replay_noon, "mains")}
+        self.assertNotIn("8888", codes_replay)
+        self.assertEqual(codes_replay, {"1450", "522032", "999999"})
+
 
 class RealNewMissingDetailTest(unittest.TestCase):
     def test_missing_detail_excludes_codes_already_in_combo_choices(self):

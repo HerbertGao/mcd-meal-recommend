@@ -17,6 +17,7 @@
   {
     "name": "recent_main_history_rotates",
     "overrides": {
+      "asOf": "2999-01-02",
       "history": [
         {"date": "2999-01-01", "rotationKey": "previous", "mainCode": "1120"}
       ],
@@ -32,6 +33,7 @@
   {
     "name": "expired_main_history_is_neutral",
     "overrides": {
+      "asOf": "2999-01-02",
       "history": [
         {"date": "2000-01-01", "rotationKey": "old", "mainCode": "1120"}
       ],

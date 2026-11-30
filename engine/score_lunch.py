@@ -527,7 +527,8 @@ def recent_rotation_keys(req: Dict[str, Any]) -> set:
         except Exception:
             keys.add(str(h.get("rotationKey")))
             continue
-        if (today - d).days <= window:
+        age = (today - d).days
+        if 0 <= age <= window:
             keys.add(str(h.get("rotationKey")))
     return keys
 
@@ -788,16 +789,25 @@ def recent_track_codes(
             meals.append([h])
             keys.append(k)
     window = meals[-picks_n:]
-    if days_n >= 0 and window:
-        def meal_age_days(meal: List[Dict[str, Any]]) -> Optional[int]:
-            dates = [_parse_at_date(str(h.get("at") or "")) for h in meal]
-            dates = [d for d in dates if d is not None]
-            if not dates:
-                return None
-            return (today - max(dates)).days
 
+    def meal_age_days(meal: List[Dict[str, Any]]) -> Optional[int]:
+        dates = [_parse_at_date(str(h.get("at") or "")) for h in meal]
+        dates = [d for d in dates if d is not None]
+        if not dates:
+            return None
+        return (today - max(dates)).days
+
+    # 回放 asOf 不得把锚点日之后的餐算进 last-N（负 age 会挤掉真正该日的窗口）
+    window = [
+        m
+        for m in window
+        if meal_age_days(m) is None or meal_age_days(m) >= 0
+    ]
+    if days_n >= 0 and window:
         filtered = [
-            m for m in window if (meal_age_days(m) is None or meal_age_days(m) <= days_n)
+            m
+            for m in window
+            if (meal_age_days(m) is None or 0 <= meal_age_days(m) <= days_n)
         ]
         if filtered:
             window = filtered
@@ -808,7 +818,10 @@ def recent_track_codes(
             window = [
                 m
                 for m in window
-                if (meal_age_days(m) is None or meal_age_days(m) <= grace)
+                if (
+                    meal_age_days(m) is None
+                    or 0 <= meal_age_days(m) <= grace
+                )
             ]
     recent_meals = list(reversed(window))
     out: List[Tuple[str, int]] = []
@@ -1177,9 +1190,20 @@ def build_menu_new_index(req: Dict[str, Any]) -> Dict[str, Any]:
                 menu = None
     if isinstance(menu, dict):
         for cat in menu.get("categories") or []:
-            for m in cat.get("meals") or []:
-                note(str(m.get("code") or ""), list(m.get("tags") or []))
-        # mealIndex may lack tags; still ok
+            if not isinstance(cat, dict):
+                continue
+            for m in cat.get("meals") or cat.get("products") or []:
+                if not isinstance(m, dict):
+                    continue
+                note(
+                    str(m.get("code") or m.get("productCode") or ""),
+                    list(m.get("tags") or []),
+                )
+        meal_idx = menu.get("mealIndex") or {}
+        if isinstance(meal_idx, dict):
+            for code, meta in meal_idx.items():
+                if isinstance(meta, dict):
+                    note(str(code), list(meta.get("tags") or []))
     idx = {"_ok": True, "codes": codes, "codeTags": code_tags, "tagRegex": tag_rx.pattern}
     req["_newIndex"] = idx
     return idx
@@ -2104,34 +2128,34 @@ def select_presented(
     fresh_pool = [c for c in ranked if fresh(c)]
     excluded_recent = len(ranked) - len(fresh_pool)
 
-    # 头名先入席：过了近期主食硬规则，且（小食轨干净或没有更干净的替代）。
-    top = ranked[0]
-    if fresh(top):
-        if not side_hit(top) or not any(
-            not side_hit(c) for c in fresh_pool if c is not top
-        ):
-            seat(top)
-
-    # 真实上新留席：优先「上新小食/饮品 + 未点过主食」，其次才是上新主食。
+    new_pool = sorted(
+        [c for c in fresh_pool if c.meta.get("newSignals")],
+        key=lambda c: (
+            bool(c.meta.get("newOnMain")),
+            side_hit(c),
+            -c.score,
+            c.price_fen,
+            c.rotation_key,
+        ),
+    )
     new_seat: Optional[ScoredCandidate] = None
-    if any(c.meta.get("newSignals") for c in chosen):
-        new_seat = next(c for c in chosen if c.meta.get("newSignals"))
-    else:
-        new_pool = sorted(
-            [c for c in fresh_pool if c.meta.get("newSignals")],
-            key=lambda c: (
-                bool(c.meta.get("newOnMain")),
-                side_hit(c),
-                -c.score,
-                c.price_fen,
-                c.rotation_key,
-            ),
-        )
+
+    # 真实上新留席先于头名：避免头名主食占席后，仅上新小食/饮品的套餐因主食冲突无法 legal()
+    if new_pool:
         for c in new_pool:
             if legal(c):
                 new_seat = c
                 seat(c)
                 break
+
+    # 头名先入席：过了近期主食硬规则，且（小食轨干净或没有更干净的替代）。
+    top = ranked[0]
+    if fresh(top) and legal(top):
+        if not side_hit(top) or not any(
+            not side_hit(c) for c in fresh_pool if c is not top
+        ):
+            if top not in chosen:
+                seat(top)
 
     # 补位：家族轮转顺序优先，再按名次；先避开近期小食轨，实在没有才放宽。
     pool_seq = diversification_pool(ranked, req, rng)
@@ -2487,6 +2511,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Pretty-print stdout JSON",
     )
+    p.add_argument(
+        "--as-of",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="History-window calendar anchor for replay (else seed/reservationDate/CST today)",
+    )
     return p.parse_args(argv)
 
 
@@ -2548,6 +2578,8 @@ def resolve_request(args: argparse.Namespace) -> Dict[str, Any]:
     # default window picks; historyWindowDays 是最长回看，不是清窗开关
     req.setdefault("historyWindowPicks", 5)
     req.setdefault("historyWindowDays", 14)
+    if getattr(args, "as_of", None):
+        req["asOf"] = str(args.as_of).strip()[:10]
     return req
 
 
@@ -2695,6 +2727,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # record_pick already refreshed req in-memory after previous round.
         if args.record_pick or args.history_file or req.get("historyPath"):
             apply_history_file(req, args.history_file or req.get("historyPath"))
+        if getattr(args, "as_of", None):
+            req["asOf"] = str(args.as_of).strip()[:10]
+        elif seed is not None:
+            req["seed"] = seed
         try:
             resp, rank_dump = run(req, seed=seed)
         except ContractError as exc:
