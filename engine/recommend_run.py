@@ -109,22 +109,36 @@ def parse_run_seed(spec: str) -> int:
     return int(text)
 
 
-def reference_day_cst(*, as_of: Optional[str] = None, seed: Optional[int] = None) -> str:
-    """Calendar day (Asia/Shanghai) used to judge whether prewarm is same-day."""
+def reference_day_cst(*, as_of: Optional[str] = None) -> str:
+    """Calendar day (Asia/Shanghai) for same-day prewarm reuse (not RNG seed)."""
     if as_of:
         return str(as_of).strip()[:10]
-    if seed is not None:
-        text = str(seed)
-        if len(text) == 8 and text.isdigit():
-            return f"{text[:4]}-{text[4:6]}-{text[6:8]}"
     return datetime.now(CST).date().isoformat()
+
+
+def _cst_calendar_day_from_iso(text: str) -> Optional[str]:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        if raw.endswith("Z"):
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        else:
+            parsed = datetime.fromisoformat(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=CST)
+        else:
+            parsed = parsed.astimezone(CST)
+        return parsed.date().isoformat()
+    except ValueError:
+        return raw[:10] if len(raw) >= 10 else None
 
 
 def prewarm_day_from_manifest(manifest: Mapping[str, Any]) -> Optional[str]:
     for key in ("ingestedAt", "prewarmAt", "writtenAt"):
-        text = str(manifest.get(key) or "").strip()
-        if len(text) >= 10:
-            return text[:10]
+        day = _cst_calendar_day_from_iso(str(manifest.get(key) or ""))
+        if day:
+            return day
     return None
 
 
@@ -898,7 +912,7 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
     explicit_raw = Path(details_raw_dir) if details_raw_dir else None
     raw_detail_dirs = _resolve_raw_detail_dirs(prewarm_dir, explicit_raw)
 
-    ref_day = reference_day_cst(as_of=as_of, seed=seed)
+    ref_day = reference_day_cst(as_of=as_of)
 
     def do_check_menu() -> Dict[str, Any]:
         return evaluate_prewarm_match(

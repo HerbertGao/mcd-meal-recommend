@@ -494,6 +494,34 @@ class PrewarmDetailCoverageTest(unittest.TestCase):
             self.assertEqual(body["status"], "fallback")
             self.assertEqual(body.get("reason"), "prewarm_not_today")
 
+    def test_reference_day_uses_as_of_not_seed(self):
+        today = recommend_run.reference_day_cst()
+        self.assertEqual(recommend_run.reference_day_cst(as_of=None), today)
+        yesterday = (recommend_run.datetime.now(recommend_run.CST).date() - timedelta(days=1)).isoformat()
+        self.assertEqual(recommend_run.reference_day_cst(as_of=yesterday), yesterday)
+
+    def test_as_of_replay_hits_yesterday_prewarm(self):
+        yesterday = (recommend_run.datetime.now(recommend_run.CST).date() - timedelta(days=1)).isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            prewarm = self._minimal_prewarm(Path(tmp), ingested_at=f"{yesterday}T09:00:00+08:00")
+            ref = recommend_run.reference_day_cst(as_of=yesterday)
+            body = recommend_run.evaluate_prewarm_match(prewarm, self.menu, req=self.req, reference_day=ref)
+            self.assertEqual(body["status"], "hit")
+            self.assertEqual(body.get("prewarmDay"), yesterday)
+
+    def test_as_of_replay_rejects_today_prewarm(self):
+        yesterday = (recommend_run.datetime.now(recommend_run.CST).date() - timedelta(days=1)).isoformat()
+        with tempfile.TemporaryDirectory() as tmp:
+            prewarm = self._minimal_prewarm(Path(tmp))
+            ref = recommend_run.reference_day_cst(as_of=yesterday)
+            body = recommend_run.evaluate_prewarm_match(prewarm, self.menu, req=self.req, reference_day=ref)
+            self.assertEqual(body["status"], "fallback")
+            self.assertEqual(body.get("reason"), "prewarm_not_today")
+
+    def test_prewarm_day_parses_utc_timestamp_in_cst(self):
+        manifest = {"ingestedAt": "2026-11-30T18:00:00Z"}
+        self.assertEqual(recommend_run.prewarm_day_from_manifest(manifest), "2026-12-01")
+
     def test_no_manifest_is_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             empty = Path(tmp) / "empty"

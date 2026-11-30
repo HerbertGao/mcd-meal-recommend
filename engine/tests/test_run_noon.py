@@ -33,6 +33,9 @@ def wrap_menu(menu: dict, *, trace: str = "t1") -> dict:
 
 
 class RunNoonPipelineTest(unittest.TestCase):
+    def _today_cst(self) -> str:
+        return datetime.now(CST).date().isoformat()
+
     def _seed_prewarm(self, tmp: Path, menu_wrap: dict) -> Path:
         raw = tmp / "menu-prewarm.json"
         raw.write_text(json.dumps(menu_wrap), encoding="utf-8")
@@ -85,8 +88,6 @@ class RunNoonPipelineTest(unittest.TestCase):
                     str(noon_path),
                     "--seed",
                     "20261130",
-                    "--as-of",
-                    "2026-11-30",
                     "--cache-root",
                     str(base / "cache2"),
                     "--prewarm-dir",
@@ -256,7 +257,7 @@ class RunNoonPipelineTest(unittest.TestCase):
                     "--seed",
                     "20261130",
                     "--as-of",
-                    "2026-11-30",
+                    self._today_cst(),
                     "--history-file",
                     str(hist_path),
                     "--cache-root",
@@ -272,7 +273,7 @@ class RunNoonPipelineTest(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
             card = load(out / "estimate-card.json")
-            self.assertEqual(card.get("asOf"), "2026-11-30")
+            self.assertEqual(card.get("asOf"), self._today_cst())
             req_probe = recommend_run.load_profile_request("lunch")
             score_lunch.apply_history_file(req_probe, str(hist_path))
             self.assertIn("1120", score_lunch.recent_main_codes(req_probe))
@@ -298,7 +299,7 @@ class RunNoonPipelineTest(unittest.TestCase):
             "--seed",
             "20261130",
             "--as-of",
-            "2026-11-30",
+            self._today_cst(),
             "--cache-root",
             str(base / "cache2"),
             "--prewarm-dir",
@@ -501,8 +502,6 @@ class RunNoonPipelineTest(unittest.TestCase):
                     str(noon_path),
                     "--seed",
                     "20261130",
-                    "--as-of",
-                    "2026-11-30",
                     "--cache-root",
                     str(base / "cache2"),
                     "--prewarm-dir",
@@ -578,8 +577,6 @@ class RunNoonPipelineTest(unittest.TestCase):
                     str(noon_path),
                     "--seed",
                     "20261130",
-                    "--as-of",
-                    "2026-11-30",
                     "--cache-root",
                     str(base / "cache2"),
                     "--prewarm-dir",
