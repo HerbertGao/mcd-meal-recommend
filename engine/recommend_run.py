@@ -849,9 +849,10 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
         return pending_written, pending_refused
 
     pending_path, pending_refused = stage("write-estimate-card", do_write_card)
+    result_status = "ok_pending_refused" if pending_refused else "ok"
 
     result: Dict[str, Any] = {
-        "status": "ok",
+        "status": result_status,
         "checkMenu": check_status,
         "menuFingerprint": menu_fp,
         "score": str(out_dir / "score.json"),

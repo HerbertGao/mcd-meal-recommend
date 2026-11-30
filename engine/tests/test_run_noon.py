@@ -419,12 +419,31 @@ class RunNoonPipelineTest(unittest.TestCase):
             out = base / "out"
             proc, body = self._run_noon(base, prewarm, noon_path, out, write_pending=str(dated))
             self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(body["status"], "ok_pending_refused")
             self.assertNotIn("pending", body)
             self.assertIn("pendingWriteRefused", body)
             self.assertIn("order", body["pendingWriteRefused"])
+            self.assertTrue((out / "estimate-card.json").is_file())
             kept = load(dated)
             self.assertTrue(kept.get("orderCreated"))
             self.assertEqual(kept.get("orderId"), "ord-123")
+
+    def test_write_pending_ok_when_mirror_succeeds(self):
+        menu = load(EXAMPLES / "fixtures" / "menu.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            prewarm = self._seed_prewarm(base, wrap_menu(menu))
+            noon_path = base / "noon.json"
+            noon_path.write_text(json.dumps(wrap_menu(menu, trace="t-pend-ok")), encoding="utf-8")
+            pending_path = base / "pending-lunch-recommend-20261130.json"
+            out = base / "out"
+            proc, body = self._run_noon(
+                base, prewarm, noon_path, out, write_pending=str(pending_path)
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(body["status"], "ok")
+            self.assertEqual(body.get("pending"), str(pending_path))
+            self.assertNotIn("pendingWriteRefused", body)
 
     def test_write_pending_generic_other_day_refused(self):
         payload = {"generatedAt": "2026-11-28T12:00:00+08:00", "seed": 20261128}
