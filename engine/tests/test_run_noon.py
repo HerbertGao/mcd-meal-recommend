@@ -326,16 +326,20 @@ class RunNoonPipelineTest(unittest.TestCase):
             plain_score = load(out_plain / "score.json")
             target = (plain_score.get("presented") or [{}])[0]
             rk = str(target.get("rotationKey") or "")
-            plain_row_score = float(target.get("score") or 0)
             exp_path = base / "exposure.json"
+            # Match exposure_log.summarize default window (now CST, 7 days), not a fixed calendar day.
+            stamp = datetime.now(CST).replace(microsecond=0)
+            exp_at = stamp.isoformat()
+            skip_at = (stamp + timedelta(minutes=5)).isoformat()
+            exp_date = stamp.date().isoformat()
             for seq in range(5):
                 exposure_log.record(
                     str(exp_path),
                     {
                         "kind": "exposure",
                         "rotationKey": rk,
-                        "at": "2026-11-30T11:00:00+08:00",
-                        "date": "2026-11-30",
+                        "at": exp_at,
+                        "date": exp_date,
                         "storeCode": "400001",
                         "dining": "eat-in",
                         "mealPeriod": "lunch",
@@ -347,8 +351,8 @@ class RunNoonPipelineTest(unittest.TestCase):
                     {
                         "kind": "skip",
                         "rotationKey": rk,
-                        "at": "2026-11-30T11:05:00+08:00",
-                        "date": "2026-11-30",
+                        "at": skip_at,
+                        "date": exp_date,
                         "storeCode": "400001",
                         "dining": "eat-in",
                         "mealPeriod": "lunch",
