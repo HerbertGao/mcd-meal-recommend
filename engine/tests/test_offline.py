@@ -292,6 +292,40 @@ class OfflineContractTest(unittest.TestCase):
         }
         self.assertEqual(score_lunch.recent_track_codes(request, "mains"), [])
 
+    def test_cli_calendar_seed_writes_request_anchor(self):
+        from datetime import date
+
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            built = load(EXAMPLES / "request-offline.json")
+            built["historyTracks"] = {
+                "mains": [{"code": "1120", "at": "2026-11-25T12:00:00+08:00"}],
+                "sides": [],
+                "drinks": [],
+            }
+            tmp.write(json.dumps(built))
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(ENGINE / "score_lunch.py"), "-i", str(tmp_path), "--seed", "20261130"],
+                capture_output=True,
+                text=True,
+                cwd=str(ROOT),
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            window = {
+                c
+                for c, _ in score_lunch.recent_track_codes(
+                    {**built, "seed": 20261130, "asOf": "2026-11-30"}, "mains"
+                )
+            }
+            self.assertIn("1120", window)
+            self.assertEqual(
+                score_lunch.request_as_of_date({"seed": 20261130}),
+                date(2026, 11, 30),
+            )
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
     def test_real_menu_meals_field_is_accepted(self):
         from mcp_contract import normalize_menu
 

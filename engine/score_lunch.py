@@ -788,7 +788,6 @@ def recent_track_codes(
         else:
             meals.append([h])
             keys.append(k)
-    window = meals[-picks_n:]
 
     def meal_age_days(meal: List[Dict[str, Any]]) -> Optional[int]:
         dates = [_parse_at_date(str(h.get("at") or "")) for h in meal]
@@ -797,12 +796,9 @@ def recent_track_codes(
             return None
         return (today - max(dates)).days
 
-    # 回放 asOf 不得把锚点日之后的餐算进 last-N（负 age 会挤掉真正该日的窗口）
-    window = [
-        m
-        for m in window
-        if meal_age_days(m) is None or meal_age_days(m) >= 0
-    ]
+    # 先丢掉锚点日之后的餐，再取最近 N 餐（否则 future 会挤掉回放日的 last-N）
+    meals = [m for m in meals if meal_age_days(m) is None or meal_age_days(m) >= 0]
+    window = meals[-picks_n:]
     if days_n >= 0 and window:
         filtered = [
             m
@@ -2139,8 +2135,19 @@ def select_presented(
         ),
     )
     new_seat: Optional[ScoredCandidate] = None
+    top = ranked[0]
 
-    # 真实上新留席先于头名：避免头名主食占席后，仅上新小食/饮品的套餐因主食冲突无法 legal()
+    def top_would_block_all_new() -> bool:
+        if not new_pool or not fresh(top) or top.meta.get("newSignals"):
+            return False
+        top_mains = set(mains_of(top))
+        if not top_mains:
+            return False
+        return all(bool(set(mains_of(c)) & top_mains) for c in new_pool)
+
+    skip_top_for_new = top_would_block_all_new()
+
+    # 硬规则：池子里有新鲜真实上新时，呈现集必须含至少一席；先于头名入座
     if new_pool:
         for c in new_pool:
             if legal(c):
@@ -2148,9 +2155,8 @@ def select_presented(
                 seat(c)
                 break
 
-    # 头名先入席：过了近期主食硬规则，且（小食轨干净或没有更干净的替代）。
-    top = ranked[0]
-    if fresh(top) and legal(top):
+    # 头名先入席：若会挡住全部上新组合则让位给上新席（宁牺牲头名也不丢上新硬规则）
+    if fresh(top) and legal(top) and not skip_top_for_new:
         if not side_hit(top) or not any(
             not side_hit(c) for c in fresh_pool if c is not top
         ):
@@ -2176,7 +2182,18 @@ def select_presented(
     # 呈现顺序按名次（字母顺序由运行方决定，硬去重看集合）。
     order = {id(c): i for i, c in enumerate(ranked)}
     chosen.sort(key=lambda c: order.get(id(c), 10 ** 6))
-    chosen = chosen[:present_count]
+    if new_pool and new_seat is not None:
+        if present_count <= 1:
+            chosen = [new_seat]
+        elif new_seat not in chosen[:present_count]:
+            others = [c for c in chosen if c is not new_seat]
+            others.sort(key=lambda c: order.get(id(c), 10 ** 6))
+            chosen = ([new_seat] + others)[:present_count]
+            chosen.sort(key=lambda c: order.get(id(c), 10 ** 6))
+        else:
+            chosen = chosen[:present_count]
+    else:
+        chosen = chosen[:present_count]
 
     # ---- 诊断 ----
     notes: List[str] = []

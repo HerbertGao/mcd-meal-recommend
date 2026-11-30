@@ -243,6 +243,43 @@ class PresentedHardConstraintsTest(unittest.TestCase):
         mains = {m for c in presented for m in score_lunch.all_main_codes(c)}
         self.assertNotIn("522032", mains)
 
+    def test_rank_one_yields_when_it_blocks_only_new_combo(self):
+        ranked = [
+            make_cand("ct5449_1010_4437_3050", "1010", "4437", "3050", 100.0),
+            make_cand(
+                "ct5449_1010_4438_522074",
+                "1010",
+                "4438",
+                "522074",
+                30.0,
+                new_signals=["item:522074"],
+            ),
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 20.0),
+        ]
+        req = base_req()
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        keys = {c.rotation_key for c in presented}
+        self.assertIn("ct5449_1010_4438_522074", keys)
+        self.assertTrue(any(c.meta.get("newSignals") for c in presented))
+
+    def test_low_ranked_new_seat_survives_present_slice(self):
+        req = {**base_req(), "selection": {"presentCount": 2, "topK": 5, "diversifyByFamily": True}}
+        ranked = [
+            make_cand("ct5008_522032_4437_3050", "522032", "4437", "3050", 100.0),
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 90.0),
+            make_cand(
+                "ct5449_1010_4438_522074",
+                "1010",
+                "4438",
+                "522074",
+                5.0,
+                new_signals=["item:522074"],
+            ),
+        ]
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        self.assertEqual(len(presented), 2)
+        self.assertTrue(any(c.rotation_key == "ct5449_1010_4438_522074" for c in presented))
+
     def test_dual_at_most_one_seat(self):
         req = base_req()
         ranked = [
@@ -384,6 +421,27 @@ class RealNewTagTest(unittest.TestCase):
         self.assertNotIn("522032", codes)
         self.assertNotIn("9900005462", codes)
         self.assertNotIn("522016", codes)
+
+    def test_menu_new_index_reads_products_and_meal_index(self):
+        req = {
+            "prefs": {},
+            "menuSnapshot": {
+                "categories": [
+                    {
+                        "name": "小食",
+                        "products": [
+                            {"productCode": "4437", "name": "示例", "tags": ["上新"]},
+                        ],
+                    }
+                ],
+                "mealIndex": {
+                    "9900016999": {"name": "仅索引有标签", "tags": ["新品"]},
+                },
+            },
+        }
+        idx = score_lunch.build_menu_new_index(req)
+        self.assertIn("4437", idx["codes"])
+        self.assertIn("9900016999", idx["codes"])
 
     def test_candidate_new_signals_ignore_polluted_sources(self):
         req = {
@@ -1031,7 +1089,7 @@ class RequestAsOfDateTest(unittest.TestCase):
         self.assertEqual(keys_later, set())
 
         future_track = track + [
-            {"code": "8888", "at": "2026-12-05T12:00:00+08:00", "rotationKey": "future"},
+            {"code": "8888", "at": "2026-12-01T12:00:00+08:00", "rotationKey": "future"},
         ]
         replay_noon = {**base, "asOf": "2026-11-30", "historyTracks": {"mains": future_track}}
         codes_replay = {c for c, _ in sl.recent_track_codes(replay_noon, "mains")}
