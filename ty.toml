@@ -1,0 +1,6 @@
+# Astral ty (pinned in requirements-dev.txt). Baseline is preview as of ty 1.0.0.
+baseline = "ty-baseline.json"
+
+[environment]
+python-version = "3.12"
+root = ["./engine"]

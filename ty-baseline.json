@@ -1,0 +1,259 @@
+{
+  "version": 0,
+  "files": {
+    "engine/budget.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 27,
+        "endColumn": 34,
+        "lineCount": 1
+      }
+    ],
+    "engine/build_candidates.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 52,
+        "endColumn": 71,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 8,
+        "endColumn": 35,
+        "lineCount": 1
+      }
+    ],
+    "engine/profile_lib.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 16,
+        "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 16,
+        "endColumn": 49,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 16,
+        "endColumn": 50,
+        "lineCount": 1
+      }
+    ],
+    "engine/quote_state.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 20,
+        "endColumn": 96,
+        "lineCount": 1
+      }
+    ],
+    "engine/recommend_run.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 37,
+        "endColumn": 41,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 8,
+        "endColumn": 35,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 33,
+        "endColumn": 45,
+        "lineCount": 1
+      }
+    ],
+    "engine/score_lunch.py": [
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 61,
+        "endColumn": 82,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 44,
+        "endColumn": 65,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 49,
+        "endColumn": 75,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 23,
+        "endColumn": 44,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 28,
+        "endColumn": 53,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-explicit-return",
+        "startColumn": 15,
+        "endColumn": 18,
+        "lineCount": 1
+      }
+    ],
+    "engine/stage_timer.py": [
+      {
+        "rule": "deprecated",
+        "startColumn": 5,
+        "endColumn": 19,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 35,
+        "endColumn": 46,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 42,
+        "endColumn": 48,
+        "lineCount": 1
+      }
+    ],
+    "engine/tests/test_hard_constraints_20261130.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 73,
+        "endColumn": 91,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 92,
+        "endColumn": 110,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 76,
+        "endColumn": 100,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 58,
+        "endColumn": 78,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-parameter-default",
+        "startColumn": 59,
+        "endColumn": 84,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 11,
+        "endColumn": 48,
+        "lineCount": 1
+      },
+      {
+        "rule": "unsupported-operator",
+        "startColumn": 53,
+        "endColumn": 94,
+        "lineCount": 1
+      }
+    ],
+    "engine/tests/test_quality_guards.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 39,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 39,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 39,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 39,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 39,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 39,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 39,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 39,
+        "endColumn": 45,
+        "lineCount": 1
+      }
+    ],
+    "engine/tests/test_symptom_replay.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 47,
+        "endColumn": 53,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 51,
+        "endColumn": 63,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 47,
+        "endColumn": 53,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 47,
+        "endColumn": 59,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 43,
+        "endColumn": 48,
+        "lineCount": 1
+      }
+    ]
+  }
+}
