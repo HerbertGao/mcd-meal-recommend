@@ -201,10 +201,13 @@ class TestStdioClient(unittest.TestCase):
         proc = MagicMock()
         proc.stdout.fileno.return_value = 5
         reader = OsStdioReader(proc)
+        reader._buf.extend(b"Content-Length: 99\r\n\r\n")
         deadline = time.monotonic() + 0.01
+        snapshot = bytes(reader._buf)
         with patch("select.select", return_value=([], [], [])):
             with self.assertRaises(TimeoutError):
-                reader.read_line(deadline)
+                reader.read_json_message(deadline)
+        self.assertEqual(bytes(reader._buf), snapshot)
 
     def test_os_reader_full_frame_from_single_buffer_chunk(self) -> None:
         from unittest.mock import MagicMock
@@ -216,13 +219,37 @@ class TestStdioClient(unittest.TestCase):
         body = b'{"jsonrpc":"2.0","id":9}'
         header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
         reader._buf.extend(header + body)
-        deadline = time.monotonic() + 1.0
-        line1 = reader.read_line(deadline)
-        self.assertIn(b"Content-Length", line1)
-        empty = reader.read_line(deadline)
-        self.assertEqual(empty, b"\r\n")
-        got = reader.read_exact(len(body), deadline)
-        self.assertEqual(got, body)
+        msg = reader.read_json_message(time.monotonic() + 1.0)
+        self.assertEqual(msg["id"], 9)
+        self.assertEqual(len(reader._buf), 0)
+
+    def test_partial_frame_timeout_preserves_buffer_and_resets_client(self) -> None:
+        from unittest.mock import MagicMock, patch
+        import time
+
+        proc = MagicMock()
+        proc.poll.return_value = None
+        proc.stdout.fileno.return_value = 5
+        reader = OsStdioReader(proc)
+        body = b'{"jsonrpc":"2.0","id":2,"result":{}}'
+        header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+        reader._buf.extend(header + body[:12])
+        snapshot = bytes(reader._buf)
+
+        client = McdStdioCmdClient("true")
+        client._proc = proc
+        client._reader = reader
+        client._initialized = True
+
+        with patch("select.select", return_value=([], [], [])):
+            with self.assertRaises(RuntimeError):
+                client._rpc("tools/call", {"name": "query-order"}, io_timeout=0.01)
+
+        self.assertEqual(bytes(reader._buf), snapshot)
+        self.assertIsNone(client._proc)
+        self.assertIsNone(client._reader)
+        self.assertFalse(client._initialized)
+        proc.kill.assert_called_once()
 
 
 class TestPostWebhookOnce(unittest.TestCase):

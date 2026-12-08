@@ -351,29 +351,54 @@ class OsStdioReader:
         self._fd = proc.stdout.fileno()
         self._buf = bytearray()
 
-    def read_line(self, deadline: float) -> bytes:
-        while True:
-            newline = self._buf.find(b"\n")
-            if newline >= 0:
-                line = bytes(self._buf[: newline + 1])
-                del self._buf[: newline + 1]
-                return line
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("stdio mcp read timeout")
-            self._fill(remaining)
+    def _try_parse_frame(self) -> tuple[dict[str, Any] | None, int]:
+        """Return (message, bytes_consumed). Zero consumed until a full frame is present."""
+        buf = self._buf
+        if not buf:
+            return None, 0
+        if buf[:1] == b"{":  # single-line JSON (no Content-Length)
+            nl = buf.find(b"\n")
+            if nl < 0:
+                return None, 0
+            line = bytes(buf[:nl]).strip()
+            try:
+                msg = json.loads(line.decode("utf-8"))
+            except json.JSONDecodeError:
+                return None, 0
+            return msg, nl + 1
+        sep = buf.find(b"\r\n\r\n")
+        if sep < 0:
+            return None, 0
+        header_text = bytes(buf[:sep]).decode("utf-8", "replace")
+        length: int | None = None
+        for raw in header_text.split("\r\n"):
+            if raw.lower().startswith("content-length:"):
+                length = int(raw.split(":", 1)[1].strip())
+                break
+        if length is None:
+            return None, 0
+        body_start = sep + 4
+        total = body_start + length
+        if len(buf) < total:
+            return None, 0
+        body = bytes(buf[body_start:total])
+        msg = json.loads(body.decode("utf-8"))
+        return msg, total
 
-    def read_exact(self, nbytes: int, deadline: float) -> bytes:
-        if nbytes <= 0:
-            return b""
-        while len(self._buf) < nbytes:
+    def read_json_message(self, deadline: float) -> dict[str, Any] | None:
+        """Read one complete frame; partial data stays in the buffer on timeout."""
+        while True:
+            parsed, consumed = self._try_parse_frame()
+            if parsed is not None and consumed > 0:
+                del self._buf[:consumed]
+                return parsed
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("stdio mcp read timeout")
-            self._fill(remaining)
-        out = bytes(self._buf[:nbytes])
-        del self._buf[:nbytes]
-        return out
+            try:
+                self._fill(remaining)
+            except EOFError:
+                return None
 
     def _fill(self, timeout: float) -> None:
         if timeout <= 0:
@@ -422,39 +447,31 @@ class McdStdioCmdClient:
         proc.stdin.write(f"Content-Length: {len(data)}\r\n\r\n".encode("ascii") + data)
         proc.stdin.flush()
 
+    def _reset_stdio(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._reader = None
+        self._initialized = False
+        if proc is None:
+            return
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
     def _read(self, timeout: float) -> dict[str, Any] | None:
         self._start()
         assert self._reader is not None
-        reader = self._reader
         deadline = time.monotonic() + timeout
-        headers: list[bytes] = []
-        while True:
-            try:
-                line = reader.read_line(deadline)
-            except EOFError:
-                return None
-            if not line:
-                return None
-            if line in (b"\r\n", b"\n"):
-                break
-            stripped = line.strip()
-            if stripped.startswith(b"{") and not headers:
-                return json.loads(stripped.decode("utf-8"))
-            headers.append(line)
-        length = None
-        for raw in b"".join(headers).decode("utf-8", "replace").split("\r\n"):
-            if raw.lower().startswith("content-length:"):
-                length = int(raw.split(":", 1)[1].strip())
-                break
-        if length is None:
-            return None
         try:
-            body = reader.read_exact(length, deadline)
-        except EOFError:
-            return None
-        if not body:
-            return None
-        return json.loads(body.decode("utf-8"))
+            return self._reader.read_json_message(deadline)
+        except (TimeoutError, json.JSONDecodeError):
+            self._reset_stdio()
+            raise
 
     def _rpc(
         self,
@@ -470,7 +487,10 @@ class McdStdioCmdClient:
             msg["params"] = params
         self._write(msg)
         while True:
-            parsed = self._read(io_timeout)
+            try:
+                parsed = self._read(io_timeout)
+            except TimeoutError as exc:
+                raise RuntimeError("stdio mcp: read timeout") from exc
             if parsed is None:
                 raise RuntimeError("stdio mcp: unexpected EOF")
             if parsed.get("id") == req_id:
