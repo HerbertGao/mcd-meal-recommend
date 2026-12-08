@@ -342,12 +342,58 @@ class McdStreamableHttpClient:
         return resp["result"]
 
 
+class OsStdioReader:
+    """Read MCP stdio frames via os.read + select on FD (no BufferedIO deadlock)."""
+
+    def __init__(self, proc: subprocess.Popen[bytes]) -> None:
+        if proc.stdout is None:
+            raise RuntimeError("stdio mcp: missing stdout pipe")
+        self._fd = proc.stdout.fileno()
+        self._buf = bytearray()
+
+    def read_line(self, deadline: float) -> bytes:
+        while True:
+            newline = self._buf.find(b"\n")
+            if newline >= 0:
+                line = bytes(self._buf[: newline + 1])
+                del self._buf[: newline + 1]
+                return line
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("stdio mcp read timeout")
+            self._fill(remaining)
+
+    def read_exact(self, nbytes: int, deadline: float) -> bytes:
+        if nbytes <= 0:
+            return b""
+        while len(self._buf) < nbytes:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("stdio mcp read timeout")
+            self._fill(remaining)
+        out = bytes(self._buf[:nbytes])
+        del self._buf[:nbytes]
+        return out
+
+    def _fill(self, timeout: float) -> None:
+        if timeout <= 0:
+            raise TimeoutError("stdio mcp read timeout")
+        ready, _, _ = select.select([self._fd], [], [], timeout)
+        if not ready:
+            raise TimeoutError("stdio mcp read timeout")
+        chunk = os.read(self._fd, 65536)
+        if not chunk:
+            raise EOFError("stdio mcp EOF")
+        self._buf.extend(chunk)
+
+
 class McdStdioCmdClient:
     """Optional: delegate to MCD_MCP_CMD (stdio MCP host) via minimal JSON-RPC."""
 
     def __init__(self, cmd: str) -> None:
         self._cmd = cmd
         self._proc: subprocess.Popen[bytes] | None = None
+        self._reader: OsStdioReader | None = None
         self._next_id = 1
         self._initialized = False
 
@@ -355,6 +401,7 @@ class McdStdioCmdClient:
         if self._proc is not None and self._proc.poll() is not None:
             self._initialized = False
             self._proc = None
+            self._reader = None
         if self._proc is None:
             self._proc = subprocess.Popen(
                 self._cmd,
@@ -362,8 +409,10 @@ class McdStdioCmdClient:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                bufsize=0,
             )
-        assert self._proc.stdin is not None and self._proc.stdout is not None
+            self._reader = OsStdioReader(self._proc)
+        assert self._proc.stdin is not None and self._reader is not None
         return self._proc
 
     def _write(self, obj: dict[str, Any]) -> None:
@@ -373,35 +422,17 @@ class McdStdioCmdClient:
         proc.stdin.write(f"Content-Length: {len(data)}\r\n\r\n".encode("ascii") + data)
         proc.stdin.flush()
 
-    def _read_bytes(self, stream: Any, nbytes: int, timeout: float) -> bytes:
-        if nbytes <= 0:
-            return b""
-        chunks: list[bytes] = []
-        got = 0
-        while got < nbytes:
-            ready, _, _ = select.select([stream], [], [], timeout)
-            if not ready:
-                raise TimeoutError("stdio mcp read timeout")
-            piece = stream.read(nbytes - got)
-            if not piece:
-                break
-            chunks.append(piece)
-            got += len(piece)
-        return b"".join(chunks)
-
-    def _readline_timeout(self, stream: Any, timeout: float) -> bytes:
-        ready, _, _ = select.select([stream], [], [], timeout)
-        if not ready:
-            raise TimeoutError("stdio mcp read timeout")
-        return stream.readline()
-
     def _read(self, timeout: float) -> dict[str, Any] | None:
-        proc = self._start()
-        assert proc.stdout is not None
-        stream = proc.stdout
+        self._start()
+        assert self._reader is not None
+        reader = self._reader
+        deadline = time.monotonic() + timeout
         headers: list[bytes] = []
         while True:
-            line = self._readline_timeout(stream, timeout)
+            try:
+                line = reader.read_line(deadline)
+            except EOFError:
+                return None
             if not line:
                 return None
             if line in (b"\r\n", b"\n"):
@@ -417,7 +448,10 @@ class McdStdioCmdClient:
                 break
         if length is None:
             return None
-        body = self._read_bytes(stream, length, timeout)
+        try:
+            body = reader.read_exact(length, deadline)
+        except EOFError:
+            return None
         if not body:
             return None
         return json.loads(body.decode("utf-8"))

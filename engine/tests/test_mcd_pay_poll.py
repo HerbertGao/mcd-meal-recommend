@@ -26,6 +26,7 @@ poll_sleep_seconds = _mod.poll_sleep_seconds
 is_past_deadline = _mod.is_past_deadline
 stdio_io_timeout_sec = _mod.stdio_io_timeout_sec
 McdStdioCmdClient = _mod.McdStdioCmdClient
+OsStdioReader = _mod.OsStdioReader
 
 
 class TestClassifyOrderStatus(unittest.TestCase):
@@ -167,19 +168,61 @@ class TestStdioClient(unittest.TestCase):
         new_proc.poll.return_value = None
         new_proc.stdin = MagicMock()
         new_proc.stdout = MagicMock()
+        new_proc.stdout.fileno.return_value = 3
         with patch("subprocess.Popen", return_value=new_proc):
             proc = client._start()
         self.assertIs(proc, new_proc)
         self.assertFalse(client._initialized)
+        self.assertIsNotNone(client._reader)
 
-    def test_readline_timeout(self) -> None:
+    def test_os_reader_uses_buffered_frame_without_select(self) -> None:
         from unittest.mock import MagicMock, patch
 
-        client = McdStdioCmdClient("sleep 999")
-        stream = MagicMock()
+        proc = MagicMock()
+        proc.poll.return_value = None
+        proc.stdout.fileno.return_value = 5
+        reader = OsStdioReader(proc)
+        body = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+        reader._buf.extend(header + body)
+        client = McdStdioCmdClient("true")
+        client._proc = proc
+        client._reader = reader
+        with patch("select.select") as sel:
+            msg = client._read(1.0)
+        sel.assert_not_called()
+        assert msg is not None
+        self.assertEqual(msg["id"], 1)
+
+    def test_os_reader_timeout_when_fd_silent(self) -> None:
+        from unittest.mock import MagicMock, patch
+        import time
+
+        proc = MagicMock()
+        proc.stdout.fileno.return_value = 5
+        reader = OsStdioReader(proc)
+        deadline = time.monotonic() + 0.01
         with patch("select.select", return_value=([], [], [])):
             with self.assertRaises(TimeoutError):
-                client._readline_timeout(stream, 0.01)
+                reader.read_line(deadline)
+
+    def test_os_reader_full_frame_from_single_buffer_chunk(self) -> None:
+        from unittest.mock import MagicMock
+        import time
+
+        proc = MagicMock()
+        proc.stdout.fileno.return_value = 5
+        reader = OsStdioReader(proc)
+        body = b'{"jsonrpc":"2.0","id":9}'
+        header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+        reader._buf.extend(header + body)
+        deadline = time.monotonic() + 1.0
+        line1 = reader.read_line(deadline)
+        self.assertIn(b"Content-Length", line1)
+        empty = reader.read_line(deadline)
+        self.assertEqual(empty, b"\r\n")
+        got = reader.read_exact(len(body), deadline)
+        self.assertEqual(got, body)
 
 
 class TestPostWebhookOnce(unittest.TestCase):
