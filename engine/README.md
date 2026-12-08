@@ -248,8 +248,10 @@ query-meals → query-meal-detail（按 candidateFamilies）
 `scripts/mcd-pay-poll.py` 在 Grok Bot 电脑后台轮询 MCP `query-order`，待支付结束后 POST webhook 叫醒本地生活 Bot；架构与凭据见 [`../docs/pay-poll-webhook.md`](../docs/pay-poll-webhook.md)。示例：
 
 ```bash
-nohup python3 engine/scripts/mcd-pay-poll.py --order-id '<ID>' --expire-pay-time 'YYYY-MM-DD HH:MM:SS' >> /tmp/mcd-pay-poll.log 2>&1 &
+nohup python3 engine/scripts/mcd-pay-poll.py --order-id '<ID>' --expire-pay-time 'YYYY-MM-DD HH:MM:SS' --max-runtime 3600 >> /tmp/mcd-pay-poll.log 2>&1 &
 ```
+
+同一 `orderId` 重复启动会 exit 4（文件锁）；webhook 非 2xx 会重试后 exit 3。详见文档。
 
 ## 验证
 
