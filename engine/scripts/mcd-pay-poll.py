@@ -369,7 +369,8 @@ def extract_order_fields(
     order_id: str,
     expire_pay_time_cli: str,
 ) -> dict[str, str]:
-    data = upstream.get("data") if isinstance(upstream.get("data"), dict) else upstream
+    raw_data = upstream.get("data")
+    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else upstream
     trace = ""
     if isinstance(upstream.get("traceId"), str):
         trace = upstream["traceId"]
