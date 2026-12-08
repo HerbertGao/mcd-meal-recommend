@@ -4,7 +4,7 @@
 
 **不自动下单。** 推荐结果必须先经 MCP `calculate-price` 重新核价，并向用户确认后才能由外部调用方执行 `create-order`。样例中的价格、SKU 和 `priceVerified` 不代表当前可售状态。引擎输出的 `priceState` 只有 `estimate` / `quoted` / `stale` 三态，估价与过期报价不会被写成实付。
 
-本仓库**不包含**运行例程、MCP 客户端或 box 环境脚本：wrapper 恢复、调度、网络调用都在仓库之外，仓库改动不会缩短这些外部环节的耗时。接口与接入方式见 [docs/observability-and-integration.md](docs/observability-and-integration.md)。
+本仓库**不包含**常驻 Grok Bot 例程或完整 MCP 客户端；wrapper 恢复、调度多在仓库外。例外：[`engine/scripts/mcd-pay-poll.py`](engine/scripts/mcd-pay-poll.py) 供 box 在待支付后 `nohup` 轮询查单并打 webhook（见 [docs/pay-poll-webhook.md](docs/pay-poll-webhook.md)）。推荐引擎接口见 [docs/observability-and-integration.md](docs/observability-and-integration.md)。
 
 ## 环境
 

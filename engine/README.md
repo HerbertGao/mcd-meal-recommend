@@ -68,6 +68,8 @@ engine/
   examples/*.json             # 请求与响应样例
   evaluation/scenarios.json   # 评估场景
   templates/fallback-combos.json
+  scripts/
+    mcd-pay-poll.py           # box 待支付 query-order 轮询 + webhook（见 docs/pay-poll-webhook.md）
   tests/
   runs/                       # 运行期缓存与历史，不入库
 ```
@@ -240,6 +242,16 @@ query-meals → query-meal-detail（按 candidateFamilies）
 - `mcp_cache`、`stage_timer`、`combo_edit` 以及曝光日志都要调用方显式使用。当前例程未接入，不能把它们说成已经在午餐或早餐流程里生效
 - 会员资格导致的算价或下单失败由调用方处理，引擎不校验会员状态
 - 本仓库脚本禁止 `create-order`，也不提供常驻 HTTP 服务
+
+### box 待支付查单轮询
+
+`scripts/mcd-pay-poll.py` 在 Grok Bot 电脑后台轮询 MCP `query-order`，待支付结束后 POST webhook 叫醒本地生活 Bot；架构与凭据见 [`../docs/pay-poll-webhook.md`](../docs/pay-poll-webhook.md)。示例：
+
+```bash
+nohup python3 engine/scripts/mcd-pay-poll.py --order-id '<ID>' --expire-pay-time 'YYYY-MM-DD HH:MM:SS' --max-runtime 3600 >> /tmp/mcd-pay-poll.log 2>&1 &
+```
+
+同一 `orderId` 重复启动会 exit 4（文件锁）；webhook 非 2xx 会重试后 exit 3。详见文档。
 
 ## 验证
 
