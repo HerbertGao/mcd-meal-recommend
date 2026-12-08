@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import select
 import socket
 import ssl
 import subprocess
@@ -351,7 +352,10 @@ class McdStdioCmdClient:
         self._initialized = False
 
     def _start(self) -> subprocess.Popen[bytes]:
-        if self._proc is None or self._proc.poll() is not None:
+        if self._proc is not None and self._proc.poll() is not None:
+            self._initialized = False
+            self._proc = None
+        if self._proc is None:
             self._proc = subprocess.Popen(
                 self._cmd,
                 shell=True,
@@ -369,12 +373,35 @@ class McdStdioCmdClient:
         proc.stdin.write(f"Content-Length: {len(data)}\r\n\r\n".encode("ascii") + data)
         proc.stdin.flush()
 
-    def _read(self) -> dict[str, Any] | None:
+    def _read_bytes(self, stream: Any, nbytes: int, timeout: float) -> bytes:
+        if nbytes <= 0:
+            return b""
+        chunks: list[bytes] = []
+        got = 0
+        while got < nbytes:
+            ready, _, _ = select.select([stream], [], [], timeout)
+            if not ready:
+                raise TimeoutError("stdio mcp read timeout")
+            piece = stream.read(nbytes - got)
+            if not piece:
+                break
+            chunks.append(piece)
+            got += len(piece)
+        return b"".join(chunks)
+
+    def _readline_timeout(self, stream: Any, timeout: float) -> bytes:
+        ready, _, _ = select.select([stream], [], [], timeout)
+        if not ready:
+            raise TimeoutError("stdio mcp read timeout")
+        return stream.readline()
+
+    def _read(self, timeout: float) -> dict[str, Any] | None:
         proc = self._start()
         assert proc.stdout is not None
+        stream = proc.stdout
         headers: list[bytes] = []
         while True:
-            line = proc.stdout.readline()
+            line = self._readline_timeout(stream, timeout)
             if not line:
                 return None
             if line in (b"\r\n", b"\n"):
@@ -390,12 +417,18 @@ class McdStdioCmdClient:
                 break
         if length is None:
             return None
-        body = proc.stdout.read(length)
+        body = self._read_bytes(stream, length, timeout)
         if not body:
             return None
         return json.loads(body.decode("utf-8"))
 
-    def _rpc(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    def _rpc(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        io_timeout: float = MCP_TIMEOUT_SEC,
+    ) -> dict[str, Any] | None:
         req_id = self._next_id
         self._next_id += 1
         msg: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
@@ -403,7 +436,7 @@ class McdStdioCmdClient:
             msg["params"] = params
         self._write(msg)
         while True:
-            parsed = self._read()
+            parsed = self._read(io_timeout)
             if parsed is None:
                 raise RuntimeError("stdio mcp: unexpected EOF")
             if parsed.get("id") == req_id:
@@ -414,7 +447,7 @@ class McdStdioCmdClient:
                     )
                 return parsed
 
-    def ensure_initialized(self) -> None:
+    def ensure_initialized(self, io_timeout: float = MCP_TIMEOUT_SEC) -> None:
         if self._initialized:
             return
         self._rpc(
@@ -424,15 +457,17 @@ class McdStdioCmdClient:
                 "capabilities": {},
                 "clientInfo": {"name": "mcd-pay-poll", "version": "1.0"},
             },
+            io_timeout=io_timeout,
         )
         self._write({"jsonrpc": "2.0", "method": "notifications/initialized"})
         self._initialized = True
 
-    def query_order(self, order_id: str) -> dict[str, Any]:
-        self.ensure_initialized()
+    def query_order(self, order_id: str, *, io_timeout: float = MCP_TIMEOUT_SEC) -> dict[str, Any]:
+        self.ensure_initialized(io_timeout=io_timeout)
         resp = self._rpc(
             "tools/call",
             {"name": "query-order", "arguments": {"orderId": order_id}},
+            io_timeout=io_timeout,
         )
         if not resp or "result" not in resp:
             raise RuntimeError("query-order: empty MCP result")
@@ -598,11 +633,20 @@ def release_lock(lock: Any | None) -> None:
         pass
 
 
-def make_mcp_client(token: str) -> McdStreamableHttpClient | McdStdioCmdClient:
+McpClient = McdStreamableHttpClient | McdStdioCmdClient
+
+
+def make_mcp_client(token: str) -> McpClient:
     cmd = os.environ.get("MCD_MCP_CMD", "").strip()
     if cmd:
         return McdStdioCmdClient(cmd)
     return McdStreamableHttpClient(token)
+
+
+def query_order_mcp(client: McpClient, order_id: str, *, io_timeout: float) -> dict[str, Any]:
+    if isinstance(client, McdStdioCmdClient):
+        return client.query_order(order_id, io_timeout=io_timeout)
+    return client.query_order(order_id)
 
 
 def setup_logging(log_file: str | None, suffix: str) -> logging.Logger:
@@ -635,6 +679,34 @@ def compute_deadline(
     if expire is not None:
         return expire + dt.timedelta(seconds=expire_grace_sec)
     return started + dt.timedelta(seconds=max_runtime_sec)
+
+
+def is_past_deadline(deadline: dt.datetime, now: dt.datetime) -> bool:
+    return now >= deadline
+
+
+def poll_sleep_seconds(
+    interval_sec: float,
+    deadline: dt.datetime,
+    now: dt.datetime,
+    consecutive_errors: int = 0,
+) -> float:
+    """Seconds to sleep before next poll; 0 if deadline already passed."""
+    remaining = (deadline - now).total_seconds()
+    if remaining <= 0:
+        return 0.0
+    sleep_s = min(interval_sec, remaining)
+    if consecutive_errors:
+        sleep_s = min(sleep_s, 60.0 * min(consecutive_errors, 5))
+    return max(0.0, sleep_s)
+
+
+def stdio_io_timeout_sec(deadline: dt.datetime, now: dt.datetime) -> float:
+    """Bound blocking stdio reads so poll expiry can still be handled."""
+    remaining = (deadline - now).total_seconds()
+    if remaining <= 0:
+        return 1.0
+    return min(float(MCP_TIMEOUT_SEC), max(1.0, remaining))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -725,13 +797,19 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         while True:
-            now = dt.datetime.now(TZ_SHANGHAI)
             fields = last_fields
             query_ok = False
             status_for_classify = ""
+            kind: TerminalKind = "unknown"
+
+            deadline = compute_deadline(
+                cli_expire, last_fields, started, args.max_runtime, args.expire_grace
+            )
+            before_query = dt.datetime.now(TZ_SHANGHAI)
+            io_timeout = stdio_io_timeout_sec(deadline, before_query)
 
             try:
-                raw_result = client.query_order(order_id)
+                raw_result = query_order_mcp(client, order_id, io_timeout=io_timeout)
                 upstream = _unwrap_tool_payload(raw_result)
                 data = extract_order_data(upstream)
                 fields = extract_order_fields(upstream, order_id, cli_expire_raw)
@@ -752,10 +830,11 @@ def main(argv: list[str] | None = None) -> int:
                 if args.once:
                     return EXIT_ERROR
 
+            after_query = dt.datetime.now(TZ_SHANGHAI)
             deadline = compute_deadline(
                 cli_expire, last_fields, started, args.max_runtime, args.expire_grace
             )
-            past_deadline = now >= deadline
+            past_deadline = is_past_deadline(deadline, after_query)
 
             if args.once:
                 body = build_webhook_body(last_fields)
@@ -781,13 +860,15 @@ def main(argv: list[str] | None = None) -> int:
                 log.info("unknown orderStatus=%r; treating as pending", status_for_classify)
 
             if terminal_reason is None:
-                sleep_s = float(args.interval_sec)
-                remaining = (deadline - dt.datetime.now(TZ_SHANGHAI)).total_seconds()
-                if remaining > 0:
-                    sleep_s = min(sleep_s, remaining + 1.0)
-                if consecutive_errors:
-                    sleep_s = min(sleep_s, 60.0 * min(consecutive_errors, 5))
-                time.sleep(max(5.0, sleep_s))
+                sleep_s = poll_sleep_seconds(
+                    float(args.interval_sec),
+                    deadline,
+                    dt.datetime.now(TZ_SHANGHAI),
+                    consecutive_errors,
+                )
+                if sleep_s <= 0:
+                    continue
+                time.sleep(sleep_s)
                 continue
 
             body = build_webhook_body(last_fields, order_status_override=status_override)

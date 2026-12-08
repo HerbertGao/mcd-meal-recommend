@@ -22,6 +22,10 @@ order_status_text = _mod.order_status_text_from_data
 webhook_status = _mod.webhook_order_status_from_data
 post_once = _mod.post_webhook_once
 compute_deadline = _mod.compute_deadline
+poll_sleep_seconds = _mod.poll_sleep_seconds
+is_past_deadline = _mod.is_past_deadline
+stdio_io_timeout_sec = _mod.stdio_io_timeout_sec
+McdStdioCmdClient = _mod.McdStdioCmdClient
 
 
 class TestClassifyOrderStatus(unittest.TestCase):
@@ -110,6 +114,72 @@ class TestDeadline(unittest.TestCase):
         fields = {"expirePayTime": ""}
         deadline = compute_deadline(None, fields, started, 3600, 120)
         self.assertEqual(deadline, started + dt.timedelta(seconds=3600))
+
+    def test_past_deadline_uses_post_query_time(self) -> None:
+        import datetime as dt
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Asia/Shanghai")
+        deadline = dt.datetime(2026, 1, 1, 12, 0, 0, tzinfo=tz)
+        before = deadline - dt.timedelta(seconds=30)
+        after = deadline + dt.timedelta(seconds=1)
+        self.assertFalse(is_past_deadline(deadline, before))
+        self.assertTrue(is_past_deadline(deadline, after))
+
+    def test_poll_sleep_zero_after_deadline(self) -> None:
+        import datetime as dt
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Asia/Shanghai")
+        deadline = dt.datetime(2026, 1, 1, 12, 0, 0, tzinfo=tz)
+        now = deadline + dt.timedelta(seconds=60)
+        self.assertEqual(poll_sleep_seconds(300, deadline, now), 0.0)
+
+    def test_poll_sleep_caps_by_remaining(self) -> None:
+        import datetime as dt
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Asia/Shanghai")
+        deadline = dt.datetime(2026, 1, 1, 12, 0, 0, tzinfo=tz)
+        now = deadline - dt.timedelta(seconds=45)
+        self.assertEqual(poll_sleep_seconds(300, deadline, now), 45.0)
+
+    def test_stdio_io_timeout_bounded_by_deadline(self) -> None:
+        import datetime as dt
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Asia/Shanghai")
+        deadline = dt.datetime(2026, 1, 1, 12, 0, 0, tzinfo=tz)
+        now = deadline - dt.timedelta(seconds=10)
+        self.assertEqual(stdio_io_timeout_sec(deadline, now), 10.0)
+
+
+class TestStdioClient(unittest.TestCase):
+    def test_respawn_clears_initialized(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        client = McdStdioCmdClient("echo")
+        dead = MagicMock()
+        dead.poll.return_value = 1
+        client._proc = dead
+        client._initialized = True
+        new_proc = MagicMock()
+        new_proc.poll.return_value = None
+        new_proc.stdin = MagicMock()
+        new_proc.stdout = MagicMock()
+        with patch("subprocess.Popen", return_value=new_proc):
+            proc = client._start()
+        self.assertIs(proc, new_proc)
+        self.assertFalse(client._initialized)
+
+    def test_readline_timeout(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        client = McdStdioCmdClient("sleep 999")
+        stream = MagicMock()
+        with patch("select.select", return_value=([], [], [])):
+            with self.assertRaises(TimeoutError):
+                client._readline_timeout(stream, 0.01)
 
 
 class TestPostWebhookOnce(unittest.TestCase):
