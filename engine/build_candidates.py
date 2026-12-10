@@ -2766,8 +2766,6 @@ def _trim_within_key(cand: Dict[str, Any]) -> Tuple[int, int, str]:
     tags = cand.get("tags") or []
     if "left_three_mix" in tags and cand.get("samePriceExtraFries"):
         bias = 0
-    elif "left_three_mix" in tags:
-        bias = 1
     elif "classic_three" in tags:
         main = str(cand.get("primaryMainCode") or "")
         bias = 0 if main == "1600" else 1 if main == "1010" else 2

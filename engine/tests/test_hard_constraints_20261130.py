@@ -984,7 +984,8 @@ class LeftThreeMixTest(unittest.TestCase):
             ):
                 target = c
                 break
-        self.assertIsNotNone(target, "应有三件套麦香鸡+小薯条+无糖可乐 + 鸡排+草莓新地混搭")
+        if target is None:
+            self.fail("应有三件套麦香鸡+小薯条+无糖可乐 + 鸡排+草莓新地混搭")
         self.assertEqual(target["listPriceFen"], 2880)
         three_item = target["items"][0]
         self.assertEqual(three_item["productCode"], "9900016651")
