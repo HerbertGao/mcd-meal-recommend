@@ -186,9 +186,9 @@ class PresentedHardConstraintsTest(unittest.TestCase):
         all_mains = [m for c in presented for m in score_lunch.all_main_codes(c)]
         self.assertEqual(len(all_mains), len(set(all_mains)))
         keys = {c.rotation_key for c in presented}
-        # 带 522032 的 1+1 和笋卷四件套不得再和笋卷三件套同场
-        self.assertIn("ct5008_522032_4437_3050", keys)
-        self.assertNotIn("t26651_1450_4800_3050__522032_4800_3071", keys)
+        # 保底双 1+1 会挤掉与其主食冲突的补位（笋卷三件套），但不会与另一份 522032 四件套同场
+        self.assertIn("t26651_1450_4800_3050__522032_4800_3071", keys)
+        self.assertNotIn("ct5008_522032_4437_3050", keys)
         self.assertNotIn("mk0884_522032_1217_515106_3050", keys)
 
     def test_recent_mains_excluded_and_never_backfilled(self):
@@ -1083,6 +1083,66 @@ class LeftThreeMixTest(unittest.TestCase):
             if int(mix["listPriceFen"]) > ref:
                 self.assertNotIn("same_price_extra_fries", mix.get("tags") or [])
                 self.assertFalse(mix.get("samePriceExtraFries"))
+
+    def test_dual_guarantee_evicts_blocker_not_unrelated_worst_filler(self):
+        """最高分双 1+1 与某补位主食冲突时，应挤掉冲突席而非最差的无关联补位。"""
+        req = base_req(main_track=track([(1, ["521147"]), (2, ["1450"])]))
+        dual = make_cand(
+            "x1120+zl521147_w4105_3050",
+            "1120",
+            "4105",
+            "3050",
+            90.0,
+            second_main="521147",
+            tags=["dual11"],
+        )
+        ranked = [
+            dual,
+            make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 80.0),
+            make_cand("ct5453_1120_4437_3050", "1120", "4437", "3050", 70.0),
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 10.0),
+        ]
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        self.assertEqual(len(presented), 3)
+        keys = {c.rotation_key for c in presented}
+        self.assertIn(dual.rotation_key, keys)
+        self.assertIn("db6670_1100_4810_3050", keys)
+        self.assertNotIn("ct5453_1120_4437_3050", keys)
+
+    def test_dual_guarantee_restore_fillers_when_dual_cannot_fit(self):
+        """腾席仍塞不进保底双 1+1 时，不永久丢掉已选补位。"""
+        req = base_req()
+        req["selection"] = {"presentCount": 3, "topK": 5, "diversifyByFamily": False}
+        dual = make_cand(
+            "x1120+zl521147_w4105_3050",
+            "1120",
+            "4105",
+            "3050",
+            90.0,
+            second_main="521147",
+            tags=["dual11"],
+        )
+        new_row = make_cand(
+            "ct5449_1120_4438_522074",
+            "1120",
+            "4438",
+            "522074",
+            85.0,
+            new_signals=["item:522074"],
+        )
+        ranked = [
+            dual,
+            new_row,
+            make_cand("ct5453_1120_4437_3050", "1120", "4437", "3050", 70.0),
+            make_cand("ct5453_521147_4437_3050", "521147", "4437", "3050", 65.0),
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 10.0),
+        ]
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        self.assertEqual(len(presented), 3)
+        keys = {c.rotation_key for c in presented}
+        self.assertIn(new_row.rotation_key, keys)
+        self.assertNotIn(dual.rotation_key, keys)
+        self.assertIn("db6670_1100_4810_3050", keys)
 
     def test_presented_keeps_dual_guarantee_with_new_seat(self):
         ranked = [

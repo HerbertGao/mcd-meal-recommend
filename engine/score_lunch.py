@@ -2212,20 +2212,6 @@ def select_presented(
         ms = mains_of(c)
         return not (ms and set(ms) & taken)
 
-    def drop_worst_filler() -> bool:
-        order_idx = {id(c): i for i, c in enumerate(ranked)}
-        replacable = [
-            c
-            for c in chosen
-            if (new_seat is None or c is not new_seat) and not is_dual(c)
-        ]
-        if not replacable:
-            return False
-        victim = max(replacable, key=lambda c: order_idx.get(id(c), 10 ** 6))
-        chosen.remove(victim)
-        rebuild_seat_state()
-        return True
-
     dual_guarantee_seat: Optional[ScoredCandidate] = None
     if dual_cands and not dual_used:
 
@@ -2233,13 +2219,44 @@ def select_presented(
             if dual_guarantee_legal(guarantee):
                 seat(guarantee)
                 return True
-            while len(chosen) >= present_count and drop_worst_filler():
+            snapshot = list(chosen)
+            order_idx = {id(c): i for i, c in enumerate(ranked)}
+            dual_mains = set(mains_of(guarantee))
+
+            def replacable() -> List[ScoredCandidate]:
+                return [
+                    c
+                    for c in chosen
+                    if (new_seat is None or c is not new_seat) and not is_dual(c)
+                ]
+
+            def blockers() -> List[ScoredCandidate]:
+                return [c for c in replacable() if set(mains_of(c)) & dual_mains]
+
+            def evict_worst(pool: List[ScoredCandidate]) -> bool:
+                if not pool:
+                    return False
+                victim = max(pool, key=lambda c: order_idx.get(id(c), 10 ** 6))
+                chosen.remove(victim)
+                rebuild_seat_state()
+                return True
+
+            max_steps = len(snapshot) + 2
+            for _ in range(max_steps):
                 if dual_guarantee_legal(guarantee):
                     seat(guarantee)
                     return True
-            if len(chosen) < present_count and dual_guarantee_legal(guarantee):
-                seat(guarantee)
-                return True
+                if blockers():
+                    evict_worst(blockers())
+                    continue
+                if len(chosen) >= present_count:
+                    if evict_worst(replacable()):
+                        continue
+                break
+
+            chosen.clear()
+            chosen.extend(snapshot)
+            rebuild_seat_state()
             return False
 
         for c in ranked:
