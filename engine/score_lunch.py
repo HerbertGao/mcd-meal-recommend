@@ -1492,6 +1492,12 @@ def score_candidate(cand: ScoredCandidate, req: Dict[str, Any]) -> None:
         elif "1+1" in names or "随心配" in names:
             d11 = d11_cap * 0.4
     bd["dual_1plus1"] = round(min(d11_cap, d11), 2)
+    if dual and (
+        "same_price_extra_fries" in tags
+        or bool(cand.meta.get("samePriceExtraFries"))
+    ):
+        # 同价混搭多一份薯条：在族配额打满后仍用独立维度做 tie-break
+        bd["left_three_mix"] = 1.25
 
     # --- classic_three ---
     ct_cap = weights.get("classic_three", 0.0)
@@ -1527,7 +1533,7 @@ def score_candidate(cand: ScoredCandidate, req: Dict[str, Any]) -> None:
     bd["coffee"] = round(min(cf_cap, cf), 2)
 
     cand.breakdown = bd
-    cand.score = round(sum(bd.values()), 2)
+    cand.score = round(sum(v for v in bd.values() if isinstance(v, (int, float))), 2)
     cand.meta["roles"] = roles
     cand.meta["weights"] = weights
 
@@ -1581,6 +1587,10 @@ def candidates_from_request(req: Dict[str, Any]) -> Tuple[List[ScoredCandidate],
                 meta["drinkCodes"] = [str(x) for x in c["drinkCodes"] if x]
             if c.get("mcardFour") or any(pc in MCARD_FOUR_CODES for pc in pcodes):
                 meta["mcardFour"] = True
+            if c.get("samePriceExtraFries"):
+                meta["samePriceExtraFries"] = True
+            if c.get("dualPurePairPriceFen") is not None:
+                meta["dualPurePairPriceFen"] = int(c["dualPurePairPriceFen"])
             quote = _quote_for(rk, req)
             cand = ScoredCandidate(
                 rotation_key=rk,
@@ -2067,9 +2077,12 @@ def select_presented(
          互不相交；不再 out=[ranked[0]] 只按 rotationKey 去重。
       2. 最近 historyWindowPicks 餐出现过的主食（1+1 任一条腿也算）不得进入
          发出的三套，只要还存在不含这些主食的合法套餐；不够席位时宁可少给，
-         不用近期主食凑数（诊断写明）。
+         不用近期主食凑非保底席（诊断写明）。双 1+1 保底席（见下）可豁免。
       3. 小食轨：有替代时，不用最近 N 餐小食轨里的码（含第二小食）。
       4. 家族配额让位于主食互斥；双 1+1 最多占 1 席，且两条腿都要过硬规则。
+      4b. 池子里有任一双 1+1 且与已选主食不冲突时，呈现集至少保留 1 席得分最高
+         的那套（可豁免规则 2 的近期主食硬排除）；与真实上新留席冲突时两席都保留，
+         不足三套则挤掉补位席。
       5. 真实上新留席：池子里只要有「真实上新且主食不在最近 N 餐」的组合，
          发出的三套至少占一席，优先「上新小食/饮品 + 未点过主食」。
 
@@ -2179,25 +2192,132 @@ def select_presented(
         if len(chosen) >= present_count:
             break
 
+    dual_cands = [c for c in ranked if is_dual(c)]
+    # 双 1+1 保底席：候选池非空时至少占 1 席，允许近期主食重复。
+    dual_guarantee_recent_repeat = False
+
+    def rebuild_seat_state() -> None:
+        nonlocal taken, dual_used
+        taken = set()
+        dual_used = False
+        for c in chosen:
+            taken.update(mains_of(c))
+            dual_used = dual_used or is_dual(c)
+
+    def dual_guarantee_legal(c: ScoredCandidate) -> bool:
+        if any(c is x for x in chosen):
+            return False
+        if is_dual(c) and dual_used:
+            return False
+        ms = mains_of(c)
+        return not (ms and set(ms) & taken)
+
+    dual_guarantee_seat: Optional[ScoredCandidate] = None
+    if dual_cands and not dual_used:
+
+        def try_insert_dual(guarantee: ScoredCandidate) -> bool:
+            if dual_guarantee_legal(guarantee):
+                seat(guarantee)
+                return True
+            snapshot = list(chosen)
+            order_idx = {id(c): i for i, c in enumerate(ranked)}
+            dual_mains = set(mains_of(guarantee))
+
+            def replacable() -> List[ScoredCandidate]:
+                return [
+                    c
+                    for c in chosen
+                    if (new_seat is None or c is not new_seat) and not is_dual(c)
+                ]
+
+            def blockers() -> List[ScoredCandidate]:
+                return [c for c in replacable() if set(mains_of(c)) & dual_mains]
+
+            def evict_worst(pool: List[ScoredCandidate]) -> bool:
+                if not pool:
+                    return False
+                victim = max(pool, key=lambda c: order_idx.get(id(c), 10 ** 6))
+                chosen.remove(victim)
+                rebuild_seat_state()
+                return True
+
+            max_steps = len(snapshot) + 2
+            for _ in range(max_steps):
+                if dual_guarantee_legal(guarantee):
+                    seat(guarantee)
+                    return True
+                if blockers():
+                    evict_worst(blockers())
+                    continue
+                if len(chosen) >= present_count:
+                    if evict_worst(replacable()):
+                        continue
+                break
+
+            chosen.clear()
+            chosen.extend(snapshot)
+            rebuild_seat_state()
+            return False
+
+        for c in ranked:
+            if not is_dual(c):
+                continue
+            if try_insert_dual(c):
+                dual_guarantee_seat = c
+                if recent_main_hit(c):
+                    dual_guarantee_recent_repeat = True
+                break
+
+    def top_up_present_seats() -> None:
+        """保底双 1+1 挤掉多席冲突补位后，用 ranked 中的合法补位填满 presentCount。"""
+        if len(chosen) >= present_count:
+            return
+        for allow_side_hit in (False, True):
+            for c in pool_seq:
+                if len(chosen) >= present_count:
+                    return
+                if any(c is x for x in chosen):
+                    continue
+                if is_dual(c) and dual_used:
+                    continue
+                if not fresh(c) or not legal(c):
+                    continue
+                if not allow_side_hit and side_hit(c):
+                    continue
+                seat(c)
+
+    if dual_guarantee_seat is not None:
+        top_up_present_seats()
+
     # 呈现顺序按名次（字母顺序由运行方决定，硬去重看集合）。
     order = {id(c): i for i, c in enumerate(ranked)}
     chosen.sort(key=lambda c: order.get(id(c), 10 ** 6))
+
+    def slice_reserved_seats(cands: List[ScoredCandidate]) -> List[ScoredCandidate]:
+        if present_count <= 0:
+            return []
+        reserved: List[ScoredCandidate] = []
+        seen: set = set()
+        for anchor in (new_seat, dual_guarantee_seat):
+            if anchor is not None and id(anchor) not in seen and any(anchor is x for x in cands):
+                reserved.append(anchor)
+                seen.add(id(anchor))
+        fillers = [c for c in cands if id(c) not in seen]
+        fillers.sort(key=lambda c: order.get(id(c), 10 ** 6))
+        out = (reserved + fillers)[:present_count]
+        out.sort(key=lambda c: order.get(id(c), 10 ** 6))
+        return out
+
     if new_pool and new_seat is not None:
         if present_count <= 1:
             chosen = [new_seat]
-        elif new_seat not in chosen[:present_count]:
-            others = [c for c in chosen if c is not new_seat]
-            others.sort(key=lambda c: order.get(id(c), 10 ** 6))
-            chosen = ([new_seat] + others)[:present_count]
-            chosen.sort(key=lambda c: order.get(id(c), 10 ** 6))
         else:
-            chosen = chosen[:present_count]
+            chosen = slice_reserved_seats(chosen)
     else:
-        chosen = chosen[:present_count]
+        chosen = slice_reserved_seats(chosen)
 
     # ---- 诊断 ----
     notes: List[str] = []
-    dual_cands = [c for c in ranked if is_dual(c)]
     dual_chosen = next((c for c in chosen if is_dual(c)), None)
     if dual_chosen is None:
         if not dual_cands:
@@ -2206,6 +2326,8 @@ def select_presented(
             notes.append("今日无合法 1+1：候选 1+1 的主食（含两条腿）都在最近几餐里")
         else:
             notes.append("今日无合法 1+1：合法 1+1 与已选套餐主食冲突或席位不足")
+    elif dual_guarantee_recent_repeat:
+        notes.append("双 1+1 保底席含近期主食重复（豁免近期主食硬排除）")
     if len(chosen) < present_count:
         notes.append(
             f"最近几餐主食硬规则下合法套餐不足 {present_count} 套："
@@ -2217,6 +2339,10 @@ def select_presented(
         "excludedByRecentMain": excluded_recent,
         "realNewSeat": new_seat.rotation_key if new_seat is not None else None,
         "dualSeat": dual_chosen.rotation_key if dual_chosen is not None else None,
+        "dualSeatRecentRepeat": bool(dual_chosen is not None and dual_guarantee_recent_repeat),
+        "dualGuaranteeSeat": (
+            dual_guarantee_seat.rotation_key if dual_guarantee_seat is not None else None
+        ),
         "presentedCount": len(chosen),
         "requestedCount": present_count,
         "notes": notes,

@@ -473,6 +473,13 @@ def _presented_response(cand: score_lunch.ScoredCandidate, ranked: List[score_lu
     alts = [c for c in ranked if c.rotation_key != cand.rotation_key][:5]
     resp = score_lunch.build_response(cand, alts, ranked, req, warnings, False, mode)
     resp["presentLabel"] = label
+    presentation = req.get("_presentedDiagnostics") or {}
+    if (
+        cand.rotation_key == presentation.get("dualSeat")
+        and presentation.get("dualSeatRecentRepeat")
+    ):
+        resp["recentMainRepeat"] = True
+        resp["presentationFlags"] = ["近期重复"]
     return resp
 
 
@@ -500,6 +507,8 @@ def cmd_build_score_calc(args: argparse.Namespace) -> int:
             meta["sideCodes"] = [str(x) for x in c["sideCodes"] if x]
         if isinstance(c.get("drinkCodes"), list):
             meta["drinkCodes"] = [str(x) for x in c["drinkCodes"] if x]
+        if c.get("samePriceExtraFries"):
+            meta["samePriceExtraFries"] = True
         cand = score_lunch.ScoredCandidate(
             rotation_key=str(c.get("rotationKey") or ""),
             human_summary=str(c.get("humanSummary") or ""),

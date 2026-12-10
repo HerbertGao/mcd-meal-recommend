@@ -186,9 +186,9 @@ class PresentedHardConstraintsTest(unittest.TestCase):
         all_mains = [m for c in presented for m in score_lunch.all_main_codes(c)]
         self.assertEqual(len(all_mains), len(set(all_mains)))
         keys = {c.rotation_key for c in presented}
-        # 带 522032 的 1+1 和笋卷四件套不得再和笋卷三件套同场
-        self.assertIn("ct5008_522032_4437_3050", keys)
-        self.assertNotIn("t26651_1450_4800_3050__522032_4800_3071", keys)
+        # 保底双 1+1 会挤掉与其主食冲突的补位（笋卷三件套），但不会与另一份 522032 四件套同场
+        self.assertIn("t26651_1450_4800_3050__522032_4800_3071", keys)
+        self.assertNotIn("ct5008_522032_4437_3050", keys)
         self.assertNotIn("mk0884_522032_1217_515106_3050", keys)
 
     def test_recent_mains_excluded_and_never_backfilled(self):
@@ -292,22 +292,96 @@ class PresentedHardConstraintsTest(unittest.TestCase):
         duals = [c for c in presented if score_lunch.candidate_family(c) == "dual_1plus1"]
         self.assertLessEqual(len(duals), 1)
 
-    def test_no_legal_dual_is_diagnosed_not_silent(self):
-        req = base_req(main_track=track([(1, ["522032", "1450"])]))
+    def test_dual_guarantee_when_all_dual_legs_recent(self):
+        """双 1+1 池非空且每条腿都在近期主食窗口时，仍应占至少一席保底（近期重复）。"""
+        req = base_req(main_track=track([(1, ["522032", "1450"]), (2, ["1120"]), (3, ["521147"])]))
+        duals = []
+        for i, (left, right) in enumerate(
+            [
+                ("1120", "521147"),
+                ("521147", "1120"),
+                ("1450", "522032"),
+                ("522032", "1450"),
+                ("1120", "1450"),
+                ("1450", "1120"),
+                ("521147", "522032"),
+                ("522032", "521147"),
+                ("1120", "522032"),
+                ("522032", "1120"),
+                ("521147", "1450"),
+                ("1450", "521147"),
+            ]
+        ):
+            duals.append(
+                make_cand(
+                    f"dual_{i}_{left}_{right}",
+                    left,
+                    "4810",
+                    "3050",
+                    60.0 - i,
+                    second_main=right,
+                    tags=["dual11"],
+                )
+            )
+        ranked = duals + [
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 10.0),
+            make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 9.0),
+            make_cand("mk4236_1440_4438_4105_3050", "1440", "4438", "3050", 8.0, tags=["mcard_four"]),
+        ]
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        dual_rows = [c for c in presented if score_lunch.candidate_family(c) == "dual_1plus1"]
+        self.assertEqual(len(dual_rows), 1)
+        diags = req["_presentedDiagnostics"]
+        self.assertIsNotNone(diags.get("dualSeat"))
+        self.assertTrue(diags.get("dualSeatRecentRepeat"))
+        self.assertTrue(any("保底席" in n or "近期重复" in n for n in diags.get("notes") or []))
+        # 非保底席仍遵守近期主食硬排除
+        for c in presented:
+            if score_lunch.candidate_family(c) != "dual_1plus1":
+                self.assertFalse(
+                    score_lunch.recent_main_codes(req)
+                    & (set(c.codes_flat()) | set(score_lunch.all_main_codes(c)))
+                )
+
+    def test_dual_guarantee_keeps_real_new_seat(self):
+        req = base_req(main_track=track([(1, ["522032", "1450", "521147", "1120"])]))
+        ranked = [
+            make_cand(
+                f"dual_{left}_{right}",
+                left,
+                "4810",
+                "3050",
+                55.0,
+                second_main=right,
+                tags=["dual11"],
+            )
+            for left, right in (("1120", "521147"), ("521147", "1450"))
+        ] + [
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 54.0),
+            make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 53.0),
+            make_cand(
+                "ct5449_1010_4438_522074",
+                "1010",
+                "4438",
+                "522074",
+                20.0,
+                new_signals=["item:522074"],
+            ),
+            make_cand("mk4236_1440_4438_4105_3050", "1440", "4438", "3050", 19.0, tags=["mcard_four"]),
+        ]
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        keys = {c.rotation_key for c in presented}
+        self.assertEqual(len(presented), 3)
+        self.assertIn("ct5449_1010_4438_522074", keys)
+        self.assertTrue(any(score_lunch.candidate_family(c) == "dual_1plus1" for c in presented))
+        diags = req["_presentedDiagnostics"]
+        self.assertEqual(diags.get("realNewSeat"), "ct5449_1010_4438_522074")
+
+    def test_no_legal_dual_is_diagnosed_when_pool_empty(self):
+        req = base_req()
         ranked = [
             make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 50.0),
             make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 49.0),
-            make_cand("mk4236_1406_4438_515106_3050", "1406", "4438", "3050", 48.0, tags=["mcard_four"]),
-            # 唯一 1+1 的右腿撞最近主食
-            make_cand(
-                "t26651_1120_4800_3050__522032_4800_3071",
-                "1120",
-                "4800",
-                "3050",
-                47.0,
-                second_main="522032",
-                tags=["dual11"],
-            ),
         ]
         presented = score_lunch.select_presented(ranked, req, seed=1)
         self.assertTrue(all(score_lunch.candidate_family(c) != "dual_1plus1" for c in presented))
@@ -781,6 +855,353 @@ class DualLeftLeftTest(unittest.TestCase):
         }
         self.assertIsNone(score_lunch.hard_filter(cand, req))
         self.assertEqual(set(score_lunch.all_main_codes(cand)), {"1120", "521147"})
+
+
+class LeftThreeMixTest(unittest.TestCase):
+    """三件套 left_three × left_burger 混搭与同价优先薯条。"""
+
+    def dec10_menu_and_details(self):
+        def choice(code, name, diff="+¥0.00", *, deice=False):
+            ch = {"code": code, "name": name, "diffPrice": diff}
+            if deice:
+                ch["supportModify"] = True
+                ch["modification"] = {
+                    "items": [
+                        {
+                            "values": [
+                                {"code": "200002", "name": "去冰", "selectedKey": "0-0", "price": 0}
+                            ]
+                        }
+                    ]
+                }
+            return ch
+
+        menu = {
+            "categories": [
+                {
+                    "name": "随心配1+1",
+                    "meals": [
+                        {"code": "9900016651", "name": "随心配1+1三件套!!!", "currentPrice": "14.90"},
+                        {"code": "9900016655", "name": "双吉随心配1+1", "currentPrice": "14.90"},
+                        {"code": "9900016668", "name": "炸鸡随心配1+1", "currentPrice": "13.90"},
+                    ],
+                }
+            ],
+            "mealIndex": {
+                "9900016651": {"name": "随心配1+1三件套!!!", "currentPrice": "14.90"},
+                "9900016655": {"name": "双吉随心配1+1", "currentPrice": "14.90"},
+                "9900016668": {"name": "炸鸡随心配1+1", "currentPrice": "13.90"},
+            },
+        }
+        details = {
+            "9900016651": {
+                "name": "随心配1+1三件套!!!",
+                "rounds": [
+                    {"id": "1", "name": "红区", "choices": [choice("1450", "麦香鸡")]},
+                    {"id": "2", "name": "小薯条", "choices": [choice("4800", "小薯条")]},
+                    {
+                        "id": "3",
+                        "name": "白区",
+                        "choices": [
+                            choice("3071", "无糖可口可乐中杯", deice=True),
+                            choice("3050", "可乐中杯"),
+                        ],
+                    },
+                ],
+            },
+            "9900016655": {
+                "name": "双吉随心配1+1",
+                "rounds": [
+                    {
+                        "id": "1",
+                        "name": "红区",
+                        "choices": [
+                            choice("1120", "双层吉士汉堡"),
+                            choice("521147", "Hold不住鸡排堡（椒盐风味）"),
+                            choice("1450", "麦香鸡"),
+                        ],
+                    },
+                    {
+                        "id": "2",
+                        "name": "白区",
+                        "choices": [
+                            choice("4105", "菠萝派"),
+                            choice("3071", "无糖可口可乐中杯"),
+                        ],
+                    },
+                ],
+            },
+            "9900016668": {
+                "name": "炸鸡随心配1+1",
+                "rounds": [
+                    {
+                        "id": "1",
+                        "name": "红区",
+                        "choices": [
+                            choice("505416", "那么大鸡排"),
+                            choice("1401", "麦乐鸡5块"),
+                            choice("1120", "双层吉士汉堡", "+¥1.00"),
+                            choice("521147", "Hold不住鸡排堡（椒盐风味）", "+¥1.00"),
+                            choice("1450", "麦香鸡", "+¥0.00"),
+                        ],
+                    },
+                    {
+                        "id": "2",
+                        "name": "白区",
+                        "choices": [
+                            choice("4420", "迷你草莓新地"),
+                            choice("4105", "菠萝派"),
+                            choice("3071", "无糖可口可乐中杯"),
+                        ],
+                    },
+                ],
+            },
+        }
+        return menu, details
+
+    def product_codes(self, cand):
+        return [str(item.get("productCode") or "") for item in cand.get("items") or []]
+
+    def test_mix_three_plus_burger_in_pool(self):
+        menu, details = self.dec10_menu_and_details()
+        cands = bc.expand_dual_1plus1(details, menu, ["3071"], "0-0", budget_fen=3500)
+        mixes = [
+            c
+            for c in cands
+            if "left_three_mix" in (c.get("tags") or [])
+            and set(self.product_codes(c)) == {"9900016651", "9900016668"}
+        ]
+        self.assertTrue(mixes)
+        target = None
+        for c in mixes:
+            blob = json.dumps(c["items"], ensure_ascii=False)
+            if (
+                "1450" in blob
+                and "4800" in blob
+                and "3071" in blob
+                and "505416" in blob
+                and "4420" in blob
+            ):
+                target = c
+                break
+        if target is None:
+            self.fail("应有三件套麦香鸡+小薯条+无糖可乐 + 鸡排+草莓新地混搭")
+        self.assertEqual(target["listPriceFen"], 2880)
+        three_item = target["items"][0]
+        self.assertEqual(three_item["productCode"], "9900016651")
+        rounds_three = [r["round"] for r in three_item["roundList"]]
+        self.assertEqual(rounds_three, ["1", "2", "3"])
+        drink_round = next(r for r in three_item["roundList"] if r["round"] == "3")
+        drink_ci = drink_round["comboItemList"][0]
+        self.assertEqual(drink_ci["code"], "3071")
+        self.assertIsNotNone(drink_ci.get("modification"))
+
+    def test_same_main_on_both_legs_excluded(self):
+        menu, details = self.dec10_menu_and_details()
+        cands = bc.expand_dual_1plus1(details, menu, ["3071"], "0-0", budget_fen=3500)
+        for c in cands:
+            if "left_three_mix" not in (c.get("tags") or []):
+                continue
+            red_codes = [
+                item["roundList"][0]["comboItemList"][0]["code"]
+                for item in c["items"]
+                if item.get("roundList")
+            ]
+            self.assertEqual(len(red_codes), 2)
+            self.assertNotEqual(red_codes[0], red_codes[1])
+
+    def test_same_price_extra_fries_ranks_above_pure_burger_pair(self):
+        menu, details = self.dec10_menu_and_details()
+        cands = bc.expand_dual_1plus1(details, menu, ["3071"], "0-0", budget_fen=3500)
+        mixes = [
+            c
+            for c in cands
+            if "left_three_mix" in (c.get("tags") or [])
+            and c.get("samePriceExtraFries")
+            and "505416" in json.dumps(c["items"])
+            and "1450" in json.dumps(c["items"])
+            and c["listPriceFen"] == 2880
+        ]
+        pure = [
+            c
+            for c in cands
+            if set(self.product_codes(c)) == {"9900016655", "9900016668"}
+            and "505416" in json.dumps(c["items"])
+            and "1450" in json.dumps(c["items"])
+            and c["listPriceFen"] == 2880
+        ]
+        self.assertTrue(mixes)
+        self.assertTrue(pure)
+        req = {
+            "budgetFen": 3500,
+            "dining": "eat-in",
+            "mealPeriod": "lunch",
+            "prefs": {"priority": ["dual_1plus1", "mcard_four"], "satiety": "high"},
+            "satiety": {
+                "requireMain": True,
+                "requireSideOrChicken": True,
+                "requireDrink": True,
+                "forbidDrinkOnlyCombo": True,
+            },
+        }
+
+        def scored(row):
+            cand = score_lunch.ScoredCandidate(
+                rotation_key=row["rotationKey"],
+                human_summary=row["humanSummary"],
+                price_fen=row["listPriceFen"],
+                items=row["items"],
+                tags=row["tags"],
+                meta={"samePriceExtraFries": bool(row.get("samePriceExtraFries"))},
+            )
+            score_lunch.score_candidate(cand, req)
+            return cand.score
+
+        self.assertGreater(scored(mixes[0]), scored(pure[0]))
+
+    def test_higher_price_three_mix_not_tagged_same_price_extra_fries(self):
+        menu, details = self.dec10_menu_and_details()
+        cands = bc.expand_dual_1plus1(details, menu, ["3071"], "0-0", budget_fen=3500)
+        pure_min: dict = {}
+        for c in cands:
+            if set(self.product_codes(c)) != {"9900016655", "9900016668"}:
+                continue
+            key = bc._cand_dual_red_main_codes(c)
+            if len(key) < 2:
+                continue
+            price = int(c["listPriceFen"] or 0)
+            prev = pure_min.get(key)
+            if prev is None or price < prev:
+                pure_min[key] = price
+        for mix in cands:
+            if "left_three_mix" not in (mix.get("tags") or []):
+                continue
+            key = bc._cand_dual_red_main_codes(mix)
+            ref = pure_min.get(key)
+            if ref is None:
+                continue
+            if int(mix["listPriceFen"]) > ref:
+                self.assertNotIn("same_price_extra_fries", mix.get("tags") or [])
+                self.assertFalse(mix.get("samePriceExtraFries"))
+
+    def test_dual_guarantee_evicts_blocker_not_unrelated_worst_filler(self):
+        """最高分双 1+1 与某补位主食冲突时，应挤掉冲突席而非最差的无关联补位。"""
+        req = base_req(main_track=track([(1, ["521147"]), (2, ["1450"])]))
+        dual = make_cand(
+            "x1120+zl521147_w4105_3050",
+            "1120",
+            "4105",
+            "3050",
+            90.0,
+            second_main="521147",
+            tags=["dual11"],
+        )
+        ranked = [
+            dual,
+            make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 80.0),
+            make_cand("ct5453_1120_4437_3050", "1120", "4437", "3050", 70.0),
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 10.0),
+        ]
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        self.assertEqual(len(presented), 3)
+        keys = {c.rotation_key for c in presented}
+        self.assertIn(dual.rotation_key, keys)
+        self.assertIn("db6670_1100_4810_3050", keys)
+        self.assertNotIn("ct5453_1120_4437_3050", keys)
+
+    def test_dual_guarantee_restore_fillers_when_dual_cannot_fit(self):
+        """腾席仍塞不进保底双 1+1 时，不永久丢掉已选补位。"""
+        req = base_req()
+        req["selection"] = {"presentCount": 3, "topK": 5, "diversifyByFamily": False}
+        dual = make_cand(
+            "x1120+zl521147_w4105_3050",
+            "1120",
+            "4105",
+            "3050",
+            90.0,
+            second_main="521147",
+            tags=["dual11"],
+        )
+        new_row = make_cand(
+            "ct5449_1120_4438_522074",
+            "1120",
+            "4438",
+            "522074",
+            85.0,
+            new_signals=["item:522074"],
+        )
+        ranked = [
+            dual,
+            new_row,
+            make_cand("ct5453_1120_4437_3050", "1120", "4437", "3050", 70.0),
+            make_cand("ct5453_521147_4437_3050", "521147", "4437", "3050", 65.0),
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 10.0),
+        ]
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        self.assertEqual(len(presented), 3)
+        keys = {c.rotation_key for c in presented}
+        self.assertIn(new_row.rotation_key, keys)
+        self.assertNotIn(dual.rotation_key, keys)
+        self.assertIn("db6670_1100_4810_3050", keys)
+
+    def test_dual_guarantee_refills_after_two_leg_blocker_evictions(self):
+        """两腿各撞一套补位后仍应补满 presentCount，并纳入主食不相交的候选。"""
+        req = base_req(main_track=track([(30, ["1450"])]))
+        dual = make_cand(
+            "x1120+zl521147_w4105_3050",
+            "1120",
+            "4105",
+            "3050",
+            90.0,
+            second_main="521147",
+            tags=["dual11"],
+        )
+        ranked = [
+            dual,
+            make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 80.0),
+            make_cand("ct5453_1120_4437_3050", "1120", "4437", "3050", 70.0),
+            make_cand("ct5453_521147_4437_3050", "521147", "4437", "3050", 65.0),
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 10.0),
+        ]
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        self.assertEqual(len(presented), 3)
+        keys = {c.rotation_key for c in presented}
+        self.assertIn(dual.rotation_key, keys)
+        self.assertIn("db6670_1100_4810_3050", keys)
+        self.assertNotIn("ct5453_1120_4437_3050", keys)
+        self.assertNotIn("ct5453_521147_4437_3050", keys)
+        diags = req["_presentedDiagnostics"]
+        self.assertEqual(diags["presentedCount"], 3)
+        self.assertFalse(any("不足" in n and "少给" in n for n in diags.get("notes") or []))
+
+    def test_presented_keeps_dual_guarantee_with_new_seat(self):
+        ranked = [
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 60.0),
+            make_cand(
+                "mix_1450_505416",
+                "1450",
+                "4800",
+                "3071",
+                55.0,
+                second_main="505416",
+                tags=["dual11", "left_three_mix", "same_price_extra_fries"],
+            ),
+            make_cand(
+                "ct5449_1010_4438_522074",
+                "1010",
+                "4438",
+                "522074",
+                50.0,
+                new_signals=["item:522074"],
+            ),
+            make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 40.0),
+        ]
+        req = base_req(main_track=track([(1, ["1450", "1120"]), (2, ["505416"])]))
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        keys = {c.rotation_key for c in presented}
+        self.assertIn("ct5449_1010_4438_522074", keys)
+        duals = [c for c in presented if score_lunch.candidate_family(c) == "dual_1plus1"]
+        self.assertEqual(len(duals), 1)
 
 
 class UnseenLabelTest(unittest.TestCase):
