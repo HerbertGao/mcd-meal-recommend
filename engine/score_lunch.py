@@ -2268,6 +2268,27 @@ def select_presented(
                     dual_guarantee_recent_repeat = True
                 break
 
+    def top_up_present_seats() -> None:
+        """保底双 1+1 挤掉多席冲突补位后，用 ranked 中的合法补位填满 presentCount。"""
+        if len(chosen) >= present_count:
+            return
+        for allow_side_hit in (False, True):
+            for c in pool_seq:
+                if len(chosen) >= present_count:
+                    return
+                if any(c is x for x in chosen):
+                    continue
+                if is_dual(c) and dual_used:
+                    continue
+                if not fresh(c) or not legal(c):
+                    continue
+                if not allow_side_hit and side_hit(c):
+                    continue
+                seat(c)
+
+    if dual_guarantee_seat is not None:
+        top_up_present_seats()
+
     # 呈现顺序按名次（字母顺序由运行方决定，硬去重看集合）。
     order = {id(c): i for i, c in enumerate(ranked)}
     chosen.sort(key=lambda c: order.get(id(c), 10 ** 6))

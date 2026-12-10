@@ -1144,6 +1144,36 @@ class LeftThreeMixTest(unittest.TestCase):
         self.assertNotIn(dual.rotation_key, keys)
         self.assertIn("db6670_1100_4810_3050", keys)
 
+    def test_dual_guarantee_refills_after_two_leg_blocker_evictions(self):
+        """两腿各撞一套补位后仍应补满 presentCount，并纳入主食不相交的候选。"""
+        req = base_req(main_track=track([(30, ["1450"])]))
+        dual = make_cand(
+            "x1120+zl521147_w4105_3050",
+            "1120",
+            "4105",
+            "3050",
+            90.0,
+            second_main="521147",
+            tags=["dual11"],
+        )
+        ranked = [
+            dual,
+            make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 80.0),
+            make_cand("ct5453_1120_4437_3050", "1120", "4437", "3050", 70.0),
+            make_cand("ct5453_521147_4437_3050", "521147", "4437", "3050", 65.0),
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 10.0),
+        ]
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        self.assertEqual(len(presented), 3)
+        keys = {c.rotation_key for c in presented}
+        self.assertIn(dual.rotation_key, keys)
+        self.assertIn("db6670_1100_4810_3050", keys)
+        self.assertNotIn("ct5453_1120_4437_3050", keys)
+        self.assertNotIn("ct5453_521147_4437_3050", keys)
+        diags = req["_presentedDiagnostics"]
+        self.assertEqual(diags["presentedCount"], 3)
+        self.assertFalse(any("不足" in n and "少给" in n for n in diags.get("notes") or []))
+
     def test_presented_keeps_dual_guarantee_with_new_seat(self):
         ranked = [
             make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 60.0),
