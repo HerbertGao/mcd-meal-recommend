@@ -292,22 +292,96 @@ class PresentedHardConstraintsTest(unittest.TestCase):
         duals = [c for c in presented if score_lunch.candidate_family(c) == "dual_1plus1"]
         self.assertLessEqual(len(duals), 1)
 
-    def test_no_legal_dual_is_diagnosed_not_silent(self):
-        req = base_req(main_track=track([(1, ["522032", "1450"])]))
+    def test_dual_guarantee_when_all_dual_legs_recent(self):
+        """双 1+1 池非空且每条腿都在近期主食窗口时，仍应占至少一席保底（近期重复）。"""
+        req = base_req(main_track=track([(1, ["522032", "1450"]), (2, ["1120"]), (3, ["521147"])]))
+        duals = []
+        for i, (left, right) in enumerate(
+            [
+                ("1120", "521147"),
+                ("521147", "1120"),
+                ("1450", "522032"),
+                ("522032", "1450"),
+                ("1120", "1450"),
+                ("1450", "1120"),
+                ("521147", "522032"),
+                ("522032", "521147"),
+                ("1120", "522032"),
+                ("522032", "1120"),
+                ("521147", "1450"),
+                ("1450", "521147"),
+            ]
+        ):
+            duals.append(
+                make_cand(
+                    f"dual_{i}_{left}_{right}",
+                    left,
+                    "4810",
+                    "3050",
+                    60.0 - i,
+                    second_main=right,
+                    tags=["dual11"],
+                )
+            )
+        ranked = duals + [
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 10.0),
+            make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 9.0),
+            make_cand("mk4236_1440_4438_4105_3050", "1440", "4438", "3050", 8.0, tags=["mcard_four"]),
+        ]
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        dual_rows = [c for c in presented if score_lunch.candidate_family(c) == "dual_1plus1"]
+        self.assertEqual(len(dual_rows), 1)
+        diags = req["_presentedDiagnostics"]
+        self.assertIsNotNone(diags.get("dualSeat"))
+        self.assertTrue(diags.get("dualSeatRecentRepeat"))
+        self.assertTrue(any("保底席" in n or "近期重复" in n for n in diags.get("notes") or []))
+        # 非保底席仍遵守近期主食硬排除
+        for c in presented:
+            if score_lunch.candidate_family(c) != "dual_1plus1":
+                self.assertFalse(
+                    score_lunch.recent_main_codes(req)
+                    & (set(c.codes_flat()) | set(score_lunch.all_main_codes(c)))
+                )
+
+    def test_dual_guarantee_keeps_real_new_seat(self):
+        req = base_req(main_track=track([(1, ["522032", "1450", "521147", "1120"])]))
+        ranked = [
+            make_cand(
+                f"dual_{left}_{right}",
+                left,
+                "4810",
+                "3050",
+                55.0,
+                second_main=right,
+                tags=["dual11"],
+            )
+            for left, right in (("1120", "521147"), ("521147", "1450"))
+        ] + [
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 54.0),
+            make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 53.0),
+            make_cand(
+                "ct5449_1010_4438_522074",
+                "1010",
+                "4438",
+                "522074",
+                20.0,
+                new_signals=["item:522074"],
+            ),
+            make_cand("mk4236_1440_4438_4105_3050", "1440", "4438", "3050", 19.0, tags=["mcard_four"]),
+        ]
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        keys = {c.rotation_key for c in presented}
+        self.assertEqual(len(presented), 3)
+        self.assertIn("ct5449_1010_4438_522074", keys)
+        self.assertTrue(any(score_lunch.candidate_family(c) == "dual_1plus1" for c in presented))
+        diags = req["_presentedDiagnostics"]
+        self.assertEqual(diags.get("realNewSeat"), "ct5449_1010_4438_522074")
+
+    def test_no_legal_dual_is_diagnosed_when_pool_empty(self):
+        req = base_req()
         ranked = [
             make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 50.0),
             make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 49.0),
-            make_cand("mk4236_1406_4438_515106_3050", "1406", "4438", "3050", 48.0, tags=["mcard_four"]),
-            # 唯一 1+1 的右腿撞最近主食
-            make_cand(
-                "t26651_1120_4800_3050__522032_4800_3071",
-                "1120",
-                "4800",
-                "3050",
-                47.0,
-                second_main="522032",
-                tags=["dual11"],
-            ),
         ]
         presented = score_lunch.select_presented(ranked, req, seed=1)
         self.assertTrue(all(score_lunch.candidate_family(c) != "dual_1plus1" for c in presented))
