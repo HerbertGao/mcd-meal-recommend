@@ -74,7 +74,7 @@ python engine/evaluate_recommendations.py
 ty check engine --python .venv
 ```
 
-CI 对 `engine/` 运行固定版本 [ty](https://docs.astral.sh/ty/) 1.2.0，并借助仓库内 `ty-baseline.json`（preview）只拦截新增类型诊断。
+CI 对 `engine/` 运行固定版本 [ty](https://docs.astral.sh/ty/) 1.4.0，并借助仓库内 `ty-baseline.json`（preview）只拦截新增类型诊断。
 
 测试覆盖离线全链路、固定 seed、成功/失败响应 schema 和硬约束，不访问真实 MCP。推荐评估的场景与指标解释见 [docs/recommendation-evaluation.md](docs/recommendation-evaluation.md)。
 
