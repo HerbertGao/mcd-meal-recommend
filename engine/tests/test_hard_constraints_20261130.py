@@ -857,6 +857,262 @@ class DualLeftLeftTest(unittest.TestCase):
         self.assertEqual(set(score_lunch.all_main_codes(cand)), {"1120", "521147"})
 
 
+class LeftThreeMixTest(unittest.TestCase):
+    """三件套 left_three × left_burger 混搭与同价优先薯条。"""
+
+    def dec10_menu_and_details(self):
+        def choice(code, name, diff="+¥0.00", *, deice=False):
+            ch = {"code": code, "name": name, "diffPrice": diff}
+            if deice:
+                ch["supportModify"] = True
+                ch["modification"] = {
+                    "items": [
+                        {
+                            "values": [
+                                {"code": "200002", "name": "去冰", "selectedKey": "0-0", "price": 0}
+                            ]
+                        }
+                    ]
+                }
+            return ch
+
+        menu = {
+            "categories": [
+                {
+                    "name": "随心配1+1",
+                    "meals": [
+                        {"code": "9900016651", "name": "随心配1+1三件套!!!", "currentPrice": "14.90"},
+                        {"code": "9900016655", "name": "双吉随心配1+1", "currentPrice": "14.90"},
+                        {"code": "9900016668", "name": "炸鸡随心配1+1", "currentPrice": "13.90"},
+                    ],
+                }
+            ],
+            "mealIndex": {
+                "9900016651": {"name": "随心配1+1三件套!!!", "currentPrice": "14.90"},
+                "9900016655": {"name": "双吉随心配1+1", "currentPrice": "14.90"},
+                "9900016668": {"name": "炸鸡随心配1+1", "currentPrice": "13.90"},
+            },
+        }
+        details = {
+            "9900016651": {
+                "name": "随心配1+1三件套!!!",
+                "rounds": [
+                    {"id": "1", "name": "红区", "choices": [choice("1450", "麦香鸡")]},
+                    {"id": "2", "name": "小薯条", "choices": [choice("4800", "小薯条")]},
+                    {
+                        "id": "3",
+                        "name": "白区",
+                        "choices": [
+                            choice("3071", "无糖可口可乐中杯", deice=True),
+                            choice("3050", "可乐中杯"),
+                        ],
+                    },
+                ],
+            },
+            "9900016655": {
+                "name": "双吉随心配1+1",
+                "rounds": [
+                    {
+                        "id": "1",
+                        "name": "红区",
+                        "choices": [
+                            choice("1120", "双层吉士汉堡"),
+                            choice("521147", "Hold不住鸡排堡（椒盐风味）"),
+                            choice("1450", "麦香鸡"),
+                        ],
+                    },
+                    {
+                        "id": "2",
+                        "name": "白区",
+                        "choices": [
+                            choice("4105", "菠萝派"),
+                            choice("3071", "无糖可口可乐中杯"),
+                        ],
+                    },
+                ],
+            },
+            "9900016668": {
+                "name": "炸鸡随心配1+1",
+                "rounds": [
+                    {
+                        "id": "1",
+                        "name": "红区",
+                        "choices": [
+                            choice("505416", "那么大鸡排"),
+                            choice("1401", "麦乐鸡5块"),
+                            choice("1120", "双层吉士汉堡", "+¥1.00"),
+                            choice("521147", "Hold不住鸡排堡（椒盐风味）", "+¥1.00"),
+                            choice("1450", "麦香鸡", "+¥0.00"),
+                        ],
+                    },
+                    {
+                        "id": "2",
+                        "name": "白区",
+                        "choices": [
+                            choice("4420", "迷你草莓新地"),
+                            choice("4105", "菠萝派"),
+                            choice("3071", "无糖可口可乐中杯"),
+                        ],
+                    },
+                ],
+            },
+        }
+        return menu, details
+
+    def product_codes(self, cand):
+        return [str(item.get("productCode") or "") for item in cand.get("items") or []]
+
+    def test_mix_three_plus_burger_in_pool(self):
+        menu, details = self.dec10_menu_and_details()
+        cands = bc.expand_dual_1plus1(details, menu, ["3071"], "0-0", budget_fen=3500)
+        mixes = [
+            c
+            for c in cands
+            if "left_three_mix" in (c.get("tags") or [])
+            and set(self.product_codes(c)) == {"9900016651", "9900016668"}
+        ]
+        self.assertTrue(mixes)
+        target = None
+        for c in mixes:
+            blob = json.dumps(c["items"], ensure_ascii=False)
+            if (
+                "1450" in blob
+                and "4800" in blob
+                and "3071" in blob
+                and "505416" in blob
+                and "4420" in blob
+            ):
+                target = c
+                break
+        self.assertIsNotNone(target, "应有三件套麦香鸡+小薯条+无糖可乐 + 鸡排+草莓新地混搭")
+        self.assertEqual(target["listPriceFen"], 2880)
+        three_item = target["items"][0]
+        self.assertEqual(three_item["productCode"], "9900016651")
+        rounds_three = [r["round"] for r in three_item["roundList"]]
+        self.assertEqual(rounds_three, ["1", "2", "3"])
+        drink_round = next(r for r in three_item["roundList"] if r["round"] == "3")
+        drink_ci = drink_round["comboItemList"][0]
+        self.assertEqual(drink_ci["code"], "3071")
+        self.assertIsNotNone(drink_ci.get("modification"))
+
+    def test_same_main_on_both_legs_excluded(self):
+        menu, details = self.dec10_menu_and_details()
+        cands = bc.expand_dual_1plus1(details, menu, ["3071"], "0-0", budget_fen=3500)
+        for c in cands:
+            if "left_three_mix" not in (c.get("tags") or []):
+                continue
+            red_codes = [
+                item["roundList"][0]["comboItemList"][0]["code"]
+                for item in c["items"]
+                if item.get("roundList")
+            ]
+            self.assertEqual(len(red_codes), 2)
+            self.assertNotEqual(red_codes[0], red_codes[1])
+
+    def test_same_price_extra_fries_ranks_above_pure_burger_pair(self):
+        menu, details = self.dec10_menu_and_details()
+        cands = bc.expand_dual_1plus1(details, menu, ["3071"], "0-0", budget_fen=3500)
+        mixes = [
+            c
+            for c in cands
+            if "left_three_mix" in (c.get("tags") or [])
+            and c.get("samePriceExtraFries")
+            and "505416" in json.dumps(c["items"])
+            and "1450" in json.dumps(c["items"])
+            and c["listPriceFen"] == 2880
+        ]
+        pure = [
+            c
+            for c in cands
+            if set(self.product_codes(c)) == {"9900016655", "9900016668"}
+            and "505416" in json.dumps(c["items"])
+            and "1450" in json.dumps(c["items"])
+            and c["listPriceFen"] == 2880
+        ]
+        self.assertTrue(mixes)
+        self.assertTrue(pure)
+        req = {
+            "budgetFen": 3500,
+            "dining": "eat-in",
+            "mealPeriod": "lunch",
+            "prefs": {"priority": ["dual_1plus1", "mcard_four"], "satiety": "high"},
+            "satiety": {
+                "requireMain": True,
+                "requireSideOrChicken": True,
+                "requireDrink": True,
+                "forbidDrinkOnlyCombo": True,
+            },
+        }
+
+        def scored(row):
+            cand = score_lunch.ScoredCandidate(
+                rotation_key=row["rotationKey"],
+                human_summary=row["humanSummary"],
+                price_fen=row["listPriceFen"],
+                items=row["items"],
+                tags=row["tags"],
+                meta={"samePriceExtraFries": bool(row.get("samePriceExtraFries"))},
+            )
+            score_lunch.score_candidate(cand, req)
+            return cand.score
+
+        self.assertGreater(scored(mixes[0]), scored(pure[0]))
+
+    def test_higher_price_three_mix_not_tagged_same_price_extra_fries(self):
+        menu, details = self.dec10_menu_and_details()
+        cands = bc.expand_dual_1plus1(details, menu, ["3071"], "0-0", budget_fen=3500)
+        pure_min: dict = {}
+        for c in cands:
+            if set(self.product_codes(c)) != {"9900016655", "9900016668"}:
+                continue
+            key = bc._cand_dual_red_main_codes(c)
+            if len(key) < 2:
+                continue
+            price = int(c["listPriceFen"] or 0)
+            prev = pure_min.get(key)
+            if prev is None or price < prev:
+                pure_min[key] = price
+        for mix in cands:
+            if "left_three_mix" not in (mix.get("tags") or []):
+                continue
+            key = bc._cand_dual_red_main_codes(mix)
+            ref = pure_min.get(key)
+            if ref is None:
+                continue
+            if int(mix["listPriceFen"]) > ref:
+                self.assertNotIn("same_price_extra_fries", mix.get("tags") or [])
+                self.assertFalse(mix.get("samePriceExtraFries"))
+
+    def test_presented_keeps_dual_guarantee_with_new_seat(self):
+        ranked = [
+            make_cand("db6670_1100_4810_3050", "1100", "4810", "3050", 60.0),
+            make_cand(
+                "mix_1450_505416",
+                "1450",
+                "4800",
+                "3071",
+                55.0,
+                second_main="505416",
+                tags=["dual11", "left_three_mix", "same_price_extra_fries"],
+            ),
+            make_cand(
+                "ct5449_1010_4438_522074",
+                "1010",
+                "4438",
+                "522074",
+                50.0,
+                new_signals=["item:522074"],
+            ),
+            make_cand("ct5449_1010_4438_3071", "1010", "4438", "3071", 40.0),
+        ]
+        req = base_req(main_track=track([(1, ["1450", "1120"]), (2, ["505416"])]))
+        presented = score_lunch.select_presented(ranked, req, seed=1)
+        keys = {c.rotation_key for c in presented}
+        self.assertIn("ct5449_1010_4438_522074", keys)
+        duals = [c for c in presented if score_lunch.candidate_family(c) == "dual_1plus1"]
+        self.assertEqual(len(duals), 1)
+
+
 class UnseenLabelTest(unittest.TestCase):
     def test_unseen_main_labelled_not_new(self):
         req = base_req(main_track=track([(1, ["522032"])]))

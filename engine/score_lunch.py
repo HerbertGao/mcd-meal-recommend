@@ -1492,6 +1492,12 @@ def score_candidate(cand: ScoredCandidate, req: Dict[str, Any]) -> None:
         elif "1+1" in names or "随心配" in names:
             d11 = d11_cap * 0.4
     bd["dual_1plus1"] = round(min(d11_cap, d11), 2)
+    if dual and (
+        "same_price_extra_fries" in tags
+        or bool(cand.meta.get("samePriceExtraFries"))
+    ):
+        # 同价混搭多一份薯条：在族配额打满后仍用独立维度做 tie-break
+        bd["left_three_mix"] = 1.25
 
     # --- classic_three ---
     ct_cap = weights.get("classic_three", 0.0)
@@ -1527,7 +1533,7 @@ def score_candidate(cand: ScoredCandidate, req: Dict[str, Any]) -> None:
     bd["coffee"] = round(min(cf_cap, cf), 2)
 
     cand.breakdown = bd
-    cand.score = round(sum(bd.values()), 2)
+    cand.score = round(sum(v for v in bd.values() if isinstance(v, (int, float))), 2)
     cand.meta["roles"] = roles
     cand.meta["weights"] = weights
 
@@ -1581,6 +1587,10 @@ def candidates_from_request(req: Dict[str, Any]) -> Tuple[List[ScoredCandidate],
                 meta["drinkCodes"] = [str(x) for x in c["drinkCodes"] if x]
             if c.get("mcardFour") or any(pc in MCARD_FOUR_CODES for pc in pcodes):
                 meta["mcardFour"] = True
+            if c.get("samePriceExtraFries"):
+                meta["samePriceExtraFries"] = True
+            if c.get("dualPurePairPriceFen") is not None:
+                meta["dualPurePairPriceFen"] = int(c["dualPurePairPriceFen"])
             quote = _quote_for(rk, req)
             cand = ScoredCandidate(
                 rotation_key=rk,

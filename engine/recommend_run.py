@@ -507,6 +507,8 @@ def cmd_build_score_calc(args: argparse.Namespace) -> int:
             meta["sideCodes"] = [str(x) for x in c["sideCodes"] if x]
         if isinstance(c.get("drinkCodes"), list):
             meta["drinkCodes"] = [str(x) for x in c["drinkCodes"] if x]
+        if c.get("samePriceExtraFries"):
+            meta["samePriceExtraFries"] = True
         cand = score_lunch.ScoredCandidate(
             rotation_key=str(c.get("rotationKey") or ""),
             human_summary=str(c.get("humanSummary") or ""),

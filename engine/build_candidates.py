@@ -1798,6 +1798,252 @@ def build_two_left_three(
     }
 
 
+def _dual_left_burger_red_side_pools(
+    det_b: Dict[str, Any],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """left_burger 红区主食与白区非饮小食（同 _expand_dual_left_left 的 B 腿）。"""
+    red_b, white_b = red_white(rounds_of(det_b))
+    b_mainish = [c for c in red_b["choices"] if is_mainish(c)]
+    b_protein = [
+        c
+        for c in red_b["choices"]
+        if not is_mainish(c)
+        and (is_sideish(c) or c["code"] in {"505416", "521156"})
+    ]
+    b_protein.sort(
+        key=lambda c: (
+            2 if c["code"] in FORBIDDEN_AS_MAIN_CODES or "麦乐鸡" in (c.get("name") or "") else 0,
+            0 if c["code"] in {"505416", "521156"} else 1,
+            c.get("diffFen") or 0,
+            c["code"],
+        )
+    )
+    mains_b: List[Dict[str, Any]] = []
+    for choice in b_mainish + b_protein:
+        if choice["code"] not in {m["code"] for m in mains_b}:
+            mains_b.append(choice)
+    mains_b = mains_b[:6]
+    sides_b = [c for c in white_b["choices"] if not is_drink(c)]
+    sides_b = sorted(
+        sides_b,
+        key=lambda c: (0 if c["code"] in NON_DRINK_WHITE else 1, c["code"]),
+    )[:5]
+    return mains_b, sides_b
+
+
+def build_left_three_left_burger(
+    three_code: str,
+    three_det: Dict[str, Any],
+    spec_three: Dict[str, Any],
+    burger_code: str,
+    burger_det: Dict[str, Any],
+    main_b: Dict[str, Any],
+    side_b: Dict[str, Any],
+    price_fen: int,
+    ice_key: str,
+) -> Dict[str, Any]:
+    """三件套左腿（含固定小食轮）+ left_burger 右腿（主食+白区小食，饮品在三件套腿）。"""
+    picks_three = (
+        [(spec_three["main_round"], spec_three["main"])]
+        + list(spec_three["side_picks"])
+        + [(spec_three["drink_round"], spec_three["drink"])]
+    )
+    drink_code = str(spec_three["drink"]["code"])
+    item_three, bits_three = _line_from_picks(
+        three_code, three_det, picks_three, [drink_code], ice_key
+    )
+    ra, wa = red_white(rounds_of(burger_det))
+    burger_mid = [r for r in rounds_of(burger_det) if r["id"] not in (ra["id"], wa["id"])]
+    burger_rounds = [
+        {
+            "round": ra["id"],
+            "comboItemList": [
+                combo_item(main_b["code"], name=str(main_b.get("name") or ""))
+            ],
+        }
+    ]
+    for mid_r in burger_mid:
+        if mid_r.get("choices"):
+            ch = mid_r["choices"][0]
+            burger_rounds.append(
+                {
+                    "round": mid_r["id"],
+                    "comboItemList": [
+                        combo_item(ch["code"], name=str(ch.get("name") or ""))
+                    ],
+                }
+            )
+    burger_rounds.append(
+        {
+            "round": wa["id"],
+            "comboItemList": [
+                combo_item(side_b["code"], name=str(side_b.get("name") or ""))
+            ],
+        }
+    )
+    burger_name = str(burger_det.get("name") or burger_det.get("productName") or burger_code)
+    item_burger = {
+        "productCode": burger_code,
+        "productName": burger_name,
+        "quantity": 1,
+        "roundList": burger_rounds,
+    }
+    bits_burger = [str(main_b.get("name") or main_b["code"]), str(side_b.get("name") or side_b["code"])]
+    tag_b = "sj" if "双吉" in burger_name else "x"
+    rk = (
+        f"t2{str(three_code)[-4:]}_{_spec_token(spec_three)}__"
+        f"{tag_b}{main_b['code']}_w{side_b['code']}"
+    )
+    three_name = item_three["productName"]
+    summary = (
+        f"{three_name}（{'+'.join(bits_three)}）+ "
+        f"{burger_name}（{'+'.join(bits_burger)}）≈¥{price_fen / 100:.1f}"
+    )
+    side_codes = [
+        str(ch.get("code") or "")
+        for _, ch in spec_three["side_picks"]
+        if ch.get("code")
+    ] + [str(side_b.get("code") or "")]
+    return {
+        "id": rk,
+        "rotationKey": rk,
+        "humanSummary": summary,
+        "listPriceFen": price_fen,
+        "priceVerified": False,
+        "tags": ["dual11", "left_three_mix", "deal", "satiety", "built"],
+        "primaryMainCode": spec_three["main"]["code"],
+        "sideCodes": [c for c in side_codes if c],
+        "drinkCodes": [drink_code],
+        "items": [item_three, item_burger],
+    }
+
+
+def _expand_left_three_left_burger(
+    legs: DualLegs,
+    details: Dict[str, Dict[str, Any]],
+    menu: Dict[str, Any],
+    prefer: Sequence[str],
+    ice_key: str,
+    budget_fen: Optional[int],
+    prefer_sides: Sequence[str],
+    remember,
+) -> None:
+    """一份 left_three + 一份 left_burger：固定薯条轮留在三件套行内，不当右腿。"""
+    three_codes = [c for c in legs.left if legs.roles.get(c) == "left_three"]
+    burger_codes = [c for c in legs.left if legs.roles.get(c) == "left_burger"]
+    side_pref = [str(x) for x in (prefer_sides or [])]
+    for three_code in three_codes:
+        det_three = details.get(three_code)
+        if not det_three:
+            continue
+        for burger_code in burger_codes:
+            det_burger = details.get(burger_code)
+            if not det_burger:
+                continue
+            base = price_for(three_code, menu) + price_for(burger_code, menu)
+            if budget_fen is not None and int(budget_fen) > 0 and base > int(budget_fen):
+                continue
+            specs = _left_three_specs(
+                det_three, prefer, side_pref, base, budget_fen
+            )
+            mains_b, sides_b = _dual_left_burger_red_side_pools(det_burger)
+            if not specs or not mains_b or not sides_b:
+                continue
+            for spec in specs[:MAX_TWO_LEFT_PAIRS]:
+                main_a = spec["main"]
+                parts_three = _spec_parts(spec)
+                for main_b in mains_b[:4]:
+                    if main_a["code"] == main_b["code"]:
+                        continue
+                    for side_b in sides_b[:3]:
+                        price = (
+                            base
+                            + sum(int(p.get("diffFen") or 0) for p in parts_three)
+                            + int(main_b.get("diffFen") or 0)
+                            + int(side_b.get("diffFen") or 0)
+                        )
+                        if budget_fen is not None and int(budget_fen) > 0 and price > int(budget_fen):
+                            continue
+                        remember(
+                            build_left_three_left_burger(
+                                three_code,
+                                det_three,
+                                spec,
+                                burger_code,
+                                det_burger,
+                                main_b,
+                                side_b,
+                                price,
+                                ice_key,
+                            ),
+                            three_code,
+                        )
+
+
+def _dual_item_product_codes(cand: Dict[str, Any]) -> Tuple[str, str]:
+    codes = [str(item.get("productCode") or "") for item in cand.get("items") or []]
+    if len(codes) != 2:
+        return ("", "")
+    return (codes[0], codes[1])
+
+
+def _cand_dual_red_main_codes(cand: Dict[str, Any]) -> frozenset:
+    """双 1+1 各腿红区（round 1）选中码，用于混搭同价对比（含鸡排等非 mainish 蛋白）。"""
+    codes: set = set()
+    for item in cand.get("items") or []:
+        rounds = item.get("roundList") or []
+        if not rounds:
+            continue
+        for ci in (rounds[0].get("comboItemList") or []):
+            code = str(ci.get("code") or "")
+            if code:
+                codes.add(code)
+    return frozenset(codes)
+
+
+def _is_pure_left_burger_pair(cand: Dict[str, Any], left_burger_codes: set) -> bool:
+    tags = set(cand.get("tags") or [])
+    if "two_left_three" in tags or "left_three_mix" in tags:
+        return False
+    a, b = _dual_item_product_codes(cand)
+    if not a or not b or a == b:
+        return False
+    return a in left_burger_codes and b in left_burger_codes
+
+
+def _annotate_left_three_mix_pricing(
+    out: List[Dict[str, Any]],
+    left_burger_codes: set,
+) -> None:
+    """同主食双腿组合且混搭价不高于纯两件套时，标记 same_price_extra_fries 供打分/裁剪。"""
+    pure_by_mains: Dict[frozenset, int] = {}
+    for cand in out:
+        if not _is_pure_left_burger_pair(cand, left_burger_codes):
+            continue
+        mains = _cand_dual_red_main_codes(cand)
+        if len(mains) < 2:
+            continue
+        price = int(cand.get("listPriceFen") or 0)
+        prev = pure_by_mains.get(mains)
+        if prev is None or price < prev:
+            pure_by_mains[mains] = price
+    for cand in out:
+        if "left_three_mix" not in (cand.get("tags") or []):
+            continue
+        mains = _cand_dual_red_main_codes(cand)
+        ref = pure_by_mains.get(mains)
+        if ref is None:
+            continue
+        cand["dualPurePairPriceFen"] = ref
+        price = int(cand.get("listPriceFen") or 0)
+        if price <= ref:
+            tags = list(cand.get("tags") or [])
+            if "same_price_extra_fries" not in tags:
+                tags.append("same_price_extra_fries")
+            cand["tags"] = tags
+            cand["samePriceExtraFries"] = True
+
+
 def _expand_two_left_three(
     legs: DualLegs,
     details: Dict[str, Dict[str, Any]],
@@ -1839,11 +2085,12 @@ def expand_dual_1plus1(
     budget_fen: Optional[int] = None,
     prefer_sides: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """左腿 × 右腿、left_burger 互配，以及两份 left_three。腿来自菜单发现，不写死商品码。
+    """左腿 × 右腿、left_burger 互配、left_three×left_burger 混搭，以及两份 left_three。
 
     真有右腿（当前名称或小食轮次）时仍出左×右。右腿为空时：
     - 两条不同的 left_burger 互配（A 红区主食+白区饮品，B 红区主食/蛋白+白区小食），
       让 1+1 能带上红区里的汉堡/卷/鸡堡主食，而不是只能复制 left_three 的旧主食；
+    - 一份 left_three + 一份 left_burger（三件套固定小食轮留在三件套行内）；
     - 有 left_three 时，出两行同一三件套左腿，例如两份 9900016651。
     left_burger 不会自己加倍（同一 SKU 不出两行）。
     """
@@ -1869,6 +2116,20 @@ def expand_dual_1plus1(
         side_pref,
         remember,
     )
+    _expand_left_three_left_burger(
+        legs,
+        details,
+        menu,
+        prefer,
+        ice_key,
+        budget_fen,
+        side_pref,
+        remember,
+    )
+    burger_codes = {
+        c for c in legs.left if legs.roles.get(c) == "left_burger"
+    }
+    _annotate_left_three_mix_pricing(out, burger_codes)
     return out
 
 
@@ -2503,7 +2764,11 @@ def _deal_anchor(cand: Dict[str, Any]) -> str:
 
 def _trim_within_key(cand: Dict[str, Any]) -> Tuple[int, int, str]:
     tags = cand.get("tags") or []
-    if "classic_three" in tags:
+    if "left_three_mix" in tags and cand.get("samePriceExtraFries"):
+        bias = 0
+    elif "left_three_mix" in tags:
+        bias = 1
+    elif "classic_three" in tags:
         main = str(cand.get("primaryMainCode") or "")
         bias = 0 if main == "1600" else 1 if main == "1010" else 2
     else:
@@ -2860,6 +3125,8 @@ def explain_families(
                     pairing.append("left_left")
                 if any("two_left_three" in set(c.get("tags") or []) for c in dual_cands):
                     pairing.append("two_left_three")
+                if any("left_three_mix" in set(c.get("tags") or []) for c in dual_cands):
+                    pairing.append("left_three_mix")
                 if int(row["generated"]) > 0 and pairing:
                     row["pairing"] = pairing
                     info = row.setdefault("info", [])
