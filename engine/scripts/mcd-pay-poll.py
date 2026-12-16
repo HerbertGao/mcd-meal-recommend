@@ -32,7 +32,7 @@ DEFAULT_TOKEN_PATH = "/home/box/.config/mcp-secrets/mcd_token"
 DEFAULT_WEBHOOK_URL = (
     "https://api2.cursor.sh/automations/webhook/ed05a614-e2d7-55fb-b735-c115f3db0fed"
 )
-DEFAULT_INTERVAL_SEC = 300
+DEFAULT_INTERVAL_SEC = 60
 DEFAULT_MAX_RUNTIME_SEC = 3600
 DEFAULT_EXPIRE_GRACE_SEC = 120
 DEFAULT_WEBHOOK_RETRIES = 5

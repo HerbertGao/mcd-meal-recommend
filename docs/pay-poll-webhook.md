@@ -53,7 +53,7 @@ create-order（待支付）
 
 **状态字段**：webhook 的 `orderStatus` **只**用 API 的 `orderStatus` 文本；**不会**把数字 `status`（如 `"40"`）当作 `orderStatus` 回填。极少数已知码（如 `33`→配餐中、`40`→待支付）仅用于**分类**，不写入 webhook。
 
-默认轮询间隔 `--interval-sec` **300** 秒。
+默认轮询间隔 `--interval-sec` **60** 秒。
 
 ## Webhook
 
@@ -86,7 +86,7 @@ POST 仅在 box Shell 执行；不要在日志中打印 secret 或完整 `Author
 python3 engine/scripts/mcd-pay-poll.py \
   --order-id '<ORDER_ID>' \
   --expire-pay-time '2026-11-24 12:20:00' \
-  [--interval-sec 300] \
+  [--interval-sec 60] \
   [--max-runtime 3600] \
   [--expire-grace 120] \
   [--webhook-retries 5] \
