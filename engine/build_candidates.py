@@ -2893,7 +2893,11 @@ def _trim_within_key(cand: Dict[str, Any]) -> Tuple[int, int, str]:
         bias = 0 if main == "1600" else 1 if main == "1010" else 2
     else:
         bias = 3
-    return (bias, int(cand.get("listPriceFen") or 0), str(cand.get("rotationKey") or ""))
+    return (
+        bias,
+        _coupon_snapshots.effective_sort_price_fen_for_cand(cand),
+        str(cand.get("rotationKey") or ""),
+    )
 
 
 def _cand_all_main_codes(cand: Dict[str, Any]) -> set:

@@ -599,7 +599,7 @@ def cmd_build_score_calc(args: argparse.Namespace) -> int:
         passed.append(cand)
     score_lunch.apply_family_rotation(passed, req)
     score_lunch.apply_exposure_rotation(passed, req)
-    ranked = sorted(passed, key=lambda c: (-c.score, c.price_fen, c.rotation_key))
+    ranked = sorted(passed, key=lambda c: (-c.score, score_lunch.sort_price_fen(c), c.rotation_key))
     presented_cands = score_lunch.select_presented(ranked, req, seed=seed)
     presentation = req.get("_presentedDiagnostics") or {}
     for note in presentation.get("notes") or []:

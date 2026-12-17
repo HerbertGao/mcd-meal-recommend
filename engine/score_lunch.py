@@ -27,6 +27,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+import coupon_snapshots
 import exposure_log
 import quote_state
 from budget import apply_quote, budget_check, payable_fen
@@ -290,6 +291,15 @@ class ScoredCandidate:
                     if code:
                         out.append(code)
         return out
+
+
+def sort_price_fen(cand: ScoredCandidate) -> int:
+    meta = cand.meta if isinstance(cand.meta, dict) else {}
+    return coupon_snapshots.effective_sort_price_fen(
+        price_fen=cand.price_fen,
+        coupon_price_label=str(meta.get("couponPriceLabel") or ""),
+        coupon_id=str(meta.get("couponId") or ""),
+    )
 
     def product_names(self) -> List[str]:
         return [str(it.get("productName") or "") for it in self.items]
@@ -2159,7 +2169,7 @@ def select_presented(
             bool(c.meta.get("newOnMain")),
             side_hit(c),
             -c.score,
-            c.price_fen,
+            sort_price_fen(c),
             c.rotation_key,
         ),
     )
@@ -2574,7 +2584,7 @@ def run(req: Dict[str, Any], seed: Optional[int] = None) -> Tuple[Dict[str, Any]
 
     apply_family_rotation(passed, req)
     apply_exposure_rotation(passed, req)
-    ranked = sorted(passed, key=lambda c: (-c.score, c.price_fen, c.rotation_key))
+    ranked = sorted(passed, key=lambda c: (-c.score, sort_price_fen(c), c.rotation_key))
     rng = random.Random(seed)
     pick, alts, mode = select_from_ranked(ranked, req, rng)
     resp = build_response(pick, alts, ranked, req, warnings, fallback_used, mode)

@@ -390,6 +390,33 @@ def resolve_coupon_paths(
 
 COUPON_LABEL_POST_DISCOUNT = "券后估价"
 COUPON_LABEL_UNKNOWN = "券价待核"
+COUPON_UNKNOWN_SORT_PRICE_FEN = 2_147_483_647
+
+
+def effective_sort_price_fen(
+    *,
+    list_price_fen: int = 0,
+    price_fen: int = 0,
+    coupon_price_label: str = "",
+    coupon_id: str = "",
+) -> int:
+    """Tie-break price for ranking/trim; unknown coupon amounts sort last, not as ¥0."""
+    price = int(list_price_fen or price_fen or 0)
+    label = str(coupon_price_label or "")
+    if label == COUPON_LABEL_UNKNOWN:
+        return COUPON_UNKNOWN_SORT_PRICE_FEN
+    if coupon_id and price <= 0 and label != COUPON_LABEL_POST_DISCOUNT:
+        return COUPON_UNKNOWN_SORT_PRICE_FEN
+    return price
+
+
+def effective_sort_price_fen_for_cand(cand: Mapping[str, Any]) -> int:
+    return effective_sort_price_fen(
+        list_price_fen=int(cand.get("listPriceFen") or 0),
+        price_fen=int(cand.get("priceFen") or 0),
+        coupon_price_label=str(cand.get("couponPriceLabel") or ""),
+        coupon_id=str(cand.get("couponId") or ""),
+    )
 
 
 def coupon_price_label(discount_fen: Optional[int]) -> str:
