@@ -2652,28 +2652,29 @@ def expand_coupon_meals(
                 list_fen = price_for(pcode, menu)
             except ContractError:
                 list_fen = None
-        if list_fen is None:
-            continue
+        price_known = list_fen is not None
+        drink_base = list_fen if price_known else 0
+        drink_budget = budget_fen if price_known else None
         drinks = select_drinks(
             drink_round.get("choices") or [],
             prefer,
             False,
-            list_fen,
+            drink_base,
             [main],
-            budget_fen,
+            drink_budget,
             limit=4,
         )
         if not drinks:
             continue
         for drink in drinks:
-            combo_fen = list_fen + int(main.get("diffFen") or 0) + int(drink.get("diffFen") or 0)
-            if budget_fen > 0 and combo_fen > budget_fen:
+            combo_fen = drink_base + int(main.get("diffFen") or 0) + int(drink.get("diffFen") or 0)
+            if price_known and budget_fen > 0 and combo_fen > budget_fen:
                 continue
             cand = build_round_combo(
                 pcode,
                 det,
                 [(main_round, main), (drink_round, drink)],
-                combo_fen,
+                combo_fen if price_known else 0,
                 ice_key,
                 key_prefix=f"cp{cid[-4:]}_",
                 tags=["coupon_meal", "deal", "satiety", "built"],

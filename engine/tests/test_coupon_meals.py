@@ -156,7 +156,7 @@ class CouponEngineIntegrationTest(unittest.TestCase):
         )
         self.assertIn("9900017099", codes)
 
-    def test_expand_skips_offer_without_known_price(self):
+    def test_expand_unknown_price_emits_pending_label(self):
         moment = datetime(2026, 12, 17, 12, 0, tzinfo=CST)
         ctx = coupon_snapshots.build_coupon_context(
             COUPONS / "store-coupons.fake.json",
@@ -178,7 +178,20 @@ class CouponEngineIntegrationTest(unittest.TestCase):
             "0-0",
             3500,
         )
-        self.assertEqual(cands, [])
+        self.assertTrue(cands)
+        cand = cands[0]
+        self.assertEqual(cand["couponPriceLabel"], coupon_snapshots.COUPON_LABEL_UNKNOWN)
+        self.assertEqual(cand["listPriceFen"], 0)
+        self.assertNotIn("≈", cand["humanSummary"])
+        scored = score_lunch.ScoredCandidate(
+            rotation_key=cand["rotationKey"],
+            human_summary=cand["humanSummary"],
+            price_fen=cand["listPriceFen"],
+            items=cand["items"],
+            tags=cand["tags"],
+            meta={"couponId": cand["couponId"], "couponPriceLabel": cand["couponPriceLabel"]},
+        )
+        self.assertIsNone(score_lunch.hard_filter(scored, self._req()))
 
     def test_as_of_date_only_keeps_lunch_coupon(self):
         ctx = coupon_snapshots.build_coupon_context(
