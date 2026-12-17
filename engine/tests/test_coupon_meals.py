@@ -48,6 +48,27 @@ class CouponSnapshotParseTest(unittest.TestCase):
     def test_yuan_to_fen(self):
         self.assertEqual(coupon_snapshots.yuan_to_fen("17.9"), 1790)
 
+    def test_pending_label_with_menu_estimate_sorts_by_price(self):
+        estimated = {
+            "listPriceFen": 2500,
+            "couponId": "FAKECOUPONID0003",
+            "couponPriceLabel": coupon_snapshots.COUPON_LABEL_UNKNOWN,
+        }
+        self.assertEqual(
+            coupon_snapshots.effective_sort_price_fen_for_cand(estimated),
+            2500,
+        )
+        self.assertLess(
+            coupon_snapshots.effective_sort_price_fen_for_cand(
+                {
+                    "listPriceFen": 1790,
+                    "couponId": "FAKECOUPONID0001",
+                    "couponPriceLabel": coupon_snapshots.COUPON_LABEL_POST_DISCOUNT,
+                }
+            ),
+            coupon_snapshots.effective_sort_price_fen_for_cand(estimated),
+        )
+
     def test_unknown_coupon_sorts_after_known_price(self):
         known = {
             "listPriceFen": 1790,

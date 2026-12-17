@@ -400,12 +400,14 @@ def effective_sort_price_fen(
     coupon_price_label: str = "",
     coupon_id: str = "",
 ) -> int:
-    """Tie-break price for ranking/trim; unknown coupon amounts sort last, not as ¥0."""
+    """Tie-break price for ranking/trim; only truly unknown amounts sort last, not as ¥0."""
     price = int(list_price_fen or price_fen or 0)
+    if price > 0:
+        return price
     label = str(coupon_price_label or "")
     if label == COUPON_LABEL_UNKNOWN:
         return COUPON_UNKNOWN_SORT_PRICE_FEN
-    if coupon_id and price <= 0 and label != COUPON_LABEL_POST_DISCOUNT:
+    if coupon_id and label != COUPON_LABEL_POST_DISCOUNT:
         return COUPON_UNKNOWN_SORT_PRICE_FEN
     return price
 
