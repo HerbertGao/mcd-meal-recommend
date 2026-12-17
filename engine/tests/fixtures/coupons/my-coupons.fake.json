@@ -1,0 +1,54 @@
+{
+  "code": 200,
+  "data": {
+    "coupons": [
+      {
+        "code": "FAKECOUPONCODE0001",
+        "couponId": "FAKECOUPONID0001",
+        "id": "FAKECOUPONID0001",
+        "enable": 1,
+        "currentDayAvailableCount": 1,
+        "totalAvailableCount": 1,
+        "discountInfo": {
+          "discountValue": "17.9"
+        },
+        "tradeStartDateTime": "2026-12-17 10:30:00",
+        "tradeEndDateTime": "2026-12-17 23:59:59",
+        "tradeTimePeriods": [
+          {
+            "startTime": "10:30:00",
+            "endTime": "23:59:59"
+          }
+        ],
+        "weekdays": [5],
+        "orderTypes": [1, 2],
+        "beTypes": [1, 2, 5],
+        "isAllTradeTime": 0
+      },
+      {
+        "code": "FAKECOUPONCODE0018",
+        "couponId": "FAKECOUPONID0018",
+        "id": "FAKECOUPONID0018",
+        "enable": 1,
+        "currentDayAvailableCount": 1,
+        "totalAvailableCount": 18,
+        "discountInfo": {
+          "discountValue": "9.9"
+        },
+        "tradeStartDateTime": "2026-12-14 05:00:00",
+        "tradeEndDateTime": "2026-12-31 10:29:59",
+        "tradeTimePeriods": [
+          {
+            "startTime": "05:00:00",
+            "endTime": "10:29:59"
+          }
+        ],
+        "weekdays": [],
+        "orderTypes": [1],
+        "beTypes": [1, 5],
+        "isAllTradeTime": 0
+      }
+    ]
+  },
+  "success": true
+}

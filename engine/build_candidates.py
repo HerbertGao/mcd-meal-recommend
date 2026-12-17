@@ -30,6 +30,8 @@ from mcp_contract import (
 )
 from profile_lib import SCRIPT_DIR, apply_prefs_file, load_profile, resolve_profile_path
 
+import coupon_snapshots as _coupon_snapshots
+
 DRINK_RE = re.compile(r"(可乐|雪碧|芬达|汽水|橙汁|豆浆|咖啡|奶茶|柠檬水|饮|茶(?!叶)|麦炫酷)", re.I)
 MAIN_RE = re.compile(r"(堡|汉堡|吉士|麦香鸡|板烧|巨无霸|双层|卷|鱼堡|安格斯|麦香鱼|鸡排堡|麦满分|炒双蛋|营养卷|火腿扒|猪柳)", re.I)
 SIDE_RE = re.compile(r"(薯条|派|鸡翅|鸡腿|琵琶|麦乐鸡|鸡块|小食|玉米|沙拉|脆汁鸡|鸡排(?!堡)|新地|薯饼|油条|香肠)", re.I)
@@ -835,6 +837,7 @@ def resolve_families(req: Dict[str, Any]) -> List[str]:
         "mcard_four": "mcard_four",
         "dual_1plus1": "dual_1plus1",
         "classic_three": "classic_three",
+        "coupon_meal": "coupon_meal",
         "coffee": "coffee_combo",
         "deal": None,  # deal alone does not force a family
     }
@@ -2586,6 +2589,117 @@ def expand_classic_three(
     return out
 
 
+def expand_coupon_meals(
+    details: Dict[str, Dict[str, Any]],
+    menu: Dict[str, Any],
+    prefs: Dict[str, Any],
+    coupon_ctx: Optional[Dict[str, Any]],
+    prefer: Sequence[str],
+    ice_key: str,
+    budget_fen: int,
+) -> List[Dict[str, Any]]:
+    """券专属 SKU + 门店可用券快照；无快照或缺详情时返回空列表。"""
+    if not coupon_ctx or not isinstance(coupon_ctx, dict):
+        return []
+    out: List[Dict[str, Any]] = []
+    seen: set = set()
+    for row in coupon_ctx.get("offers") or []:
+        if not isinstance(row, dict):
+            continue
+        pcode = str(row.get("productCode") or "").strip()
+        cid = str(row.get("couponId") or "").strip()
+        ccode = str(row.get("couponCode") or "").strip()
+        if not pcode or not cid or not ccode:
+            continue
+        det = details.get(pcode)
+        if not det:
+            continue
+        try:
+            rounds = rounds_of(det)
+        except ContractError:
+            continue
+        if len(rounds) != 2:
+            continue
+        main_round, drink_round = rounds[0], rounds[-1]
+        for r in rounds:
+            n = str(r.get("name") or "")
+            if any(k in n for k in ("饮料", "饮品")) or (
+                r.get("choices") and all(is_drink(c) for c in (r.get("choices") or [])[:3])
+            ):
+                drink_round = r
+            elif any(k in n for k in ("堡", "主食", "牛堡")) or (
+                r.get("choices") and any(is_mainish(c) for c in (r.get("choices") or [])[:3])
+            ):
+                main_round = r
+        mains = [c for c in (main_round.get("choices") or []) if is_mainish(c)]
+        if not mains:
+            mains = list(main_round.get("choices") or [])
+        if not mains:
+            continue
+        def _is_default_choice(ch: Dict[str, Any]) -> bool:
+            raw = ch.get("raw") if isinstance(ch.get("raw"), dict) else ch
+            if not isinstance(raw, dict):
+                return False
+            return int(raw.get("isDefault") or 0) == 1
+
+        main = next((c for c in mains if _is_default_choice(c)), mains[0])
+        discount_fen = row.get("discountFen")
+        list_fen: Optional[int] = None
+        if isinstance(discount_fen, int) and discount_fen > 0:
+            list_fen = discount_fen
+        else:
+            try:
+                list_fen = price_for(pcode, menu)
+            except ContractError:
+                list_fen = None
+        price_known = list_fen is not None
+        drink_base = list_fen if price_known else 0
+        drink_budget = budget_fen if price_known else None
+        drinks = select_drinks(
+            drink_round.get("choices") or [],
+            prefer,
+            False,
+            drink_base,
+            [main],
+            drink_budget,
+            limit=4,
+        )
+        if not drinks:
+            continue
+        for drink in drinks:
+            combo_fen = drink_base + int(main.get("diffFen") or 0) + int(drink.get("diffFen") or 0)
+            if price_known and budget_fen > 0 and combo_fen > budget_fen:
+                continue
+            cand = build_round_combo(
+                pcode,
+                det,
+                [(main_round, main), (drink_round, drink)],
+                combo_fen if price_known else 0,
+                ice_key,
+                key_prefix=f"cp{cid[-4:]}_",
+                tags=["coupon_meal", "deal", "satiety", "built"],
+                primary_main=str(main.get("code") or ""),
+                side_codes=[],
+                drink_codes=[str(drink.get("code") or "")],
+            )
+            rk = str(cand.get("rotationKey") or "")
+            if rk in seen:
+                continue
+            seen.add(rk)
+            item = cand["items"][0]
+            item["couponId"] = cid
+            item["couponCode"] = ccode
+            cand["couponId"] = cid
+            cand["couponCode"] = ccode
+            cand["couponPriceLabel"] = _coupon_snapshots.coupon_price_label(
+                discount_fen if isinstance(discount_fen, int) else None
+            )
+            title = str(row.get("title") or det.get("name") or pcode)
+            base = str(cand.get("humanSummary") or "").split("≈")[0].rstrip()
+            cand["humanSummary"] = base if base else title
+            out.append(cand)
+    return out
+
 
 def expand(
     details: Dict[str, Dict[str, Any]],
@@ -2593,6 +2707,7 @@ def expand(
     prefs: Dict[str, Any],
     families: Optional[Sequence[str]] = None,
     budget_fen: int = 3500,
+    coupon_ctx: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     normalize_menu(menu)
     drink_prefs = (prefs or {}).get("drink") or {}
@@ -2610,7 +2725,9 @@ def expand(
     prev_reserve = _ACTIVE_NEW_RESERVE
     _ACTIVE_NEW_RESERVE = frozenset(real_new_codes(menu, prefs or {}))
     try:
-        return _expand_all(details, menu, prefs, fams, budget_fen, prefer, ice_key, coffee_prefer, prefer_sides)
+        return _expand_all(
+            details, menu, prefs, fams, budget_fen, prefer, ice_key, coffee_prefer, prefer_sides, coupon_ctx
+        )
     finally:
         _ACTIVE_NEW_RESERVE = prev_reserve
 
@@ -2625,6 +2742,7 @@ def _expand_all(
     ice_key: str,
     coffee_prefer: List[str],
     prefer_sides: List[str],
+    coupon_ctx: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     seen = set()
@@ -2671,6 +2789,8 @@ def _expand_all(
         add_all(expand_classic_three(
             details, menu, prefer, ice_key, int(budget_fen or 0), prefer_sides=prefer_sides
         ))
+    if "coupon_meal" in fams and coupon_ctx:
+        add_all(expand_coupon_meals(details, menu, prefs, coupon_ctx, prefer, ice_key, int(budget_fen or 0)))
 
     # 真实上新 tags：MCP 无 isNew，只认严格标签（上新/新品/首发/整词全新、含「上新」）
     tag_new_candidates(out, menu, prefs or {})
@@ -2688,6 +2808,8 @@ def _matches_family(family: str, tags: set) -> bool:
         return bool(tags & {"classic_three", "three_piece"})
     if family == "coffee_combo":
         return bool(tags & {"coffee", "coffee_combo"})
+    if family == "coupon_meal":
+        return "coupon_meal" in tags
     return False
 
 
@@ -2696,7 +2818,7 @@ def _family_of(cand: Dict[str, Any], families: Sequence[str]) -> str:
     for family in families:
         if _matches_family(family, tags):
             return family
-    for family in ("mcard_four", "dual_1plus1", "dabao", "classic_three", "coffee_combo"):
+    for family in ("coupon_meal", "mcard_four", "dual_1plus1", "dabao", "classic_three", "coffee_combo"):
         if _matches_family(family, tags):
             return family
     return "other"
@@ -2771,7 +2893,11 @@ def _trim_within_key(cand: Dict[str, Any]) -> Tuple[int, int, str]:
         bias = 0 if main == "1600" else 1 if main == "1010" else 2
     else:
         bias = 3
-    return (bias, int(cand.get("listPriceFen") or 0), str(cand.get("rotationKey") or ""))
+    return (
+        bias,
+        _coupon_snapshots.effective_sort_price_fen_for_cand(cand),
+        str(cand.get("rotationKey") or ""),
+    )
 
 
 def _cand_all_main_codes(cand: Dict[str, Any]) -> set:
@@ -3182,6 +3308,9 @@ def explain_families(
             row["codes"] = codes
             if not codes:
                 blockers.append("no_breakfast_combo_on_menu")
+
+        elif family == "coupon_meal":
+            row["info"] = ["driven by optional store/my coupon snapshots on the CLI"]
 
         row["blockers"] = blockers
         row["explained"] = bool(row["generated"]) or bool(blockers)

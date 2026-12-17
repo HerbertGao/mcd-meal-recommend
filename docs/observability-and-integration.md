@@ -202,7 +202,7 @@ python3 engine/exposure_log.py --file runs/history/exposure-lunch.json summary -
 | `build-score-calc` | build → score → `presented[]`（`presentCount` 默认 3，A=rank_only 第一，B/C 来自 diversify 池）→ `calc-requests/{A,B,C}.json` |
 | `merge-quotes` | 以 `calculate-price` 为唯一价源，经 `combo_edit.sync_snapshots` 合并三份快照 |
 | `promote` | 午餐内容确认后，从预约 `reservationDate` 缓存复制 menu+details 到 `reservationDate=""` |
-| `run-noon` | **一条命令**串联 `ingest-menu` → `check-menu` →（可选）`ingest-details` → `build-score-calc` → 写出 `estimate-card.json`（`估价`，未核价）。当日预热直接复用 `{code}.json`，不因午盘 `needed_detail_codes` 变大而全量补拉；`build-score-calc` 产出不了合理 A/B/C 时退出 **1** `need_details`，`productCodes` 为最小阻塞套餐码（上新单品仍可 `--details-raw-dir` + `rounds:[]` 满足、不落盘 combo）。非当日或无预热走全量缺失列表。支持 `--as-of` / `--history-file`；**`--exposure-path` 初轮即可只读**；`--swap` 为重跑标记。可选 `--timing-log`、`--write-pending`。 |
+| `run-noon` | **一条命令**串联 `ingest-menu` → `check-menu` →（可选）`ingest-details` → `build-score-calc` → 写出 `estimate-card.json`（`估价`，未核价）。当日预热直接复用 `{code}.json`，不因午盘 `needed_detail_codes` 变大而全量补拉；`build-score-calc` 产出不了合理 A/B/C 时退出 **1** `need_details`，`productCodes` 为最小阻塞套餐码（上新单品仍可 `--details-raw-dir` + `rounds:[]` 满足、不落盘 combo）。非当日或无预热走全量缺失列表。支持 `--as-of` / `--history-file`；**`--exposure-path` 初轮即可只读**；`--swap` 为重跑标记。可选 `--timing-log`、`--write-pending`。**可选券快照** `--store-coupons` / `--my-coupons` 或 `--coupons-dir`（见 `docs/coupon-snapshots.md`）；缺失或失败时与无券路径一致，不抬高退出码。 |
 
 ### 11:50 例程建议（外部 MCP + 本仓库）
 

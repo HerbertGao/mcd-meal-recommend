@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import build_candidates as bc
 import combo_edit
+import coupon_snapshots
 import quote_state
 import score_lunch
 from build_candidates import resolve_families
@@ -151,9 +152,10 @@ def topup_codes_after_failed_build(
     req: Mapping[str, Any],
     details_dir: Path,
     raw_dirs: Optional[Sequence[Path]],
+    store_coupons_path: Optional[Path] = None,
 ) -> List[str]:
     """Smallest follow-up fetch list when the candidate pool cannot present A/B/C."""
-    needed = needed_detail_codes(dict(menu), req)
+    needed = needed_detail_codes(dict(menu), req, store_coupons_path=store_coupons_path)
     missing = missing_detail_codes(details_dir, needed, raw_dirs=raw_dirs)
     if not missing:
         return []
@@ -189,10 +191,51 @@ def calc_payload_from_file(raw_doc: Any) -> Tuple[Dict[str, Any], Optional[str]]
     return calc_data, quoted_at or None
 
 
-def needed_detail_codes(menu: Dict[str, Any], req: Mapping[str, Any], details: Optional[Dict[str, Any]] = None) -> List[str]:
+def families_for_request(
+    req: Mapping[str, Any],
+    coupon_ctx: Optional[coupon_snapshots.CouponContext] = None,
+) -> List[str]:
+    fams = resolve_families(dict(req))
+    has_offers = bool(coupon_ctx and coupon_ctx.offers)
+    if not has_offers and isinstance(req.get("couponContext"), dict):
+        has_offers = bool(req["couponContext"].get("offers"))
+    if has_offers and "coupon_meal" not in fams:
+        fams = ["coupon_meal"] + fams
+    return fams
+
+
+def attach_coupon_snapshots(
+    req: Dict[str, Any],
+    store_path: Optional[Path],
+    my_path: Optional[Path],
+    *,
+    as_of: Optional[str] = None,
+) -> List[str]:
+    """Load optional coupon JSON into ``req['couponContext']``; never raises."""
+    warnings: List[str] = []
+    if store_path is None and my_path is None:
+        return warnings
+    ctx = coupon_snapshots.build_coupon_context(
+        store_path, my_path, req, as_of=as_of, check_intraday=True
+    )
+    if ctx is None:
+        return warnings
+    warnings.extend(ctx.warnings)
+    warnings.extend(ctx.load_errors)
+    req["couponContext"] = ctx.as_dict()
+    return warnings
+
+
+def needed_detail_codes(
+    menu: Dict[str, Any],
+    req: Mapping[str, Any],
+    details: Optional[Dict[str, Any]] = None,
+    coupon_ctx: Optional[coupon_snapshots.CouponContext] = None,
+    store_coupons_path: Optional[Path] = None,
+) -> List[str]:
     details = details or {}
     budget = int(req.get("budgetFen") or 3500)
-    families = resolve_families(dict(req))
+    families = families_for_request(req, coupon_ctx)
     codes: set = set()
     codes.update(bc.discover_mcard_four_codes(menu, details))
     codes.update(bc.discover_dabao_codes(menu, details))
@@ -207,7 +250,24 @@ def needed_detail_codes(menu: Dict[str, Any], req: Mapping[str, Any], details: O
     # 菜单上带真实上新标签的商品也要拉详情（如蘸酱炸鸡上新系列），
     # 否则它们永远进不了池子；没有详情时不得假装能当完整一餐。
     codes.update(bc.real_new_codes(menu, req.get("prefs") or {}))
+    ctx = coupon_ctx
+    if ctx is None and isinstance(req.get("couponContext"), dict):
+        for row in req["couponContext"].get("offers") or []:
+            if isinstance(row, dict) and row.get("productCode"):
+                codes.add(str(row["productCode"]))
+    elif ctx is not None:
+        codes.update(ctx.product_codes())
+    store_extra, _warn = coupon_snapshots.store_product_codes_for_details(store_coupons_path)
+    codes.update(store_extra)
     return sorted(c for c in codes if c)
+
+
+def _coupon_paths_from_args(args: argparse.Namespace) -> Tuple[Optional[Path], Optional[Path]]:
+    return coupon_snapshots.resolve_coupon_paths(
+        store_coupons=str(getattr(args, "store_coupons", "") or ""),
+        my_coupons=str(getattr(args, "my_coupons", "") or ""),
+        coupons_dir=str(getattr(args, "coupons_dir", "") or ""),
+    )
 
 
 def cmd_ingest_menu(args: argparse.Namespace) -> int:
@@ -223,7 +283,8 @@ def cmd_ingest_menu(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     slim_path = out_dir / "menu-slim.json"
     _write_json(slim_path, menu)
-    needed = needed_detail_codes(menu, req)
+    store_path, my_path = _coupon_paths_from_args(args)
+    needed = needed_detail_codes(menu, req, store_coupons_path=store_path)
     _write_json(
         out_dir / "needed-details.json",
         {"menuFingerprint": fp, "productCodes": needed, "count": len(needed)},
@@ -330,6 +391,7 @@ def evaluate_prewarm_match(
     req: Mapping[str, Any],
     raw_dirs: Optional[Sequence[Path]] = None,
     reference_day: Optional[str] = None,
+    store_coupons_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Decide whether same-day prewarm combo files are reusable; no MCP, no fingerprint gate.
 
@@ -359,7 +421,7 @@ def evaluate_prewarm_match(
             "prewarmDay": prewarm_day,
             "referenceDay": ref_day,
         }
-    needed = needed_detail_codes(dict(noon_menu), req)
+    needed = needed_detail_codes(dict(noon_menu), req, store_coupons_path=store_coupons_path)
     dirs = list(raw_dirs or [])
     if not dirs:
         prewarm_raw = _prewarm_details_raw_dir(prewarm_dir)
@@ -426,7 +488,9 @@ def _build_request(
     history_path: Optional[str] = None,
     as_of: Optional[str] = None,
     seed: Any = None,
-) -> Dict[str, Any]:
+    store_coupons: Optional[Path] = None,
+    my_coupons: Optional[Path] = None,
+) -> Tuple[Dict[str, Any], List[str]]:
     req = load_profile_request(profile)
     if as_of:
         req["asOf"] = str(as_of)[:10]
@@ -435,15 +499,17 @@ def _build_request(
     if history_path:
         # 只读覆盖历史来源（如回放时指向别处的 lunch.json），不写回
         score_lunch.apply_history_file(req, history_path)
+    coupon_warnings = attach_coupon_snapshots(req, store_coupons, my_coupons, as_of=as_of)
     menu = normalize_menu(load_snapshot(menu_path), path=str(menu_path))
     details = _load_details_dir(details_dir)
-    families = resolve_families(req)
+    families = families_for_request(req)
     cands = bc.expand(
         details,
         menu,
         req.get("prefs") or {},
         families=families,
         budget_fen=int(req.get("budgetFen") or 3500),
+        coupon_ctx=req.get("couponContext"),
     )
     reserve_codes = bc.real_new_codes(menu, req.get("prefs") or {})
     # 最近几餐的主食/小食轨在裁剪时软降权（不排除），保证池子里留有
@@ -466,7 +532,9 @@ def _build_request(
     out["mealDetails"] = details
     if exposure_path:
         out["exposurePath"] = exposure_path
-    return out
+    if coupon_warnings:
+        out["_couponWarnings"] = coupon_warnings
+    return out, coupon_warnings
 
 
 def _presented_response(cand: score_lunch.ScoredCandidate, ranked: List[score_lunch.ScoredCandidate], req: Dict[str, Any], warnings: List[str], mode: str, label: str) -> Dict[str, Any]:
@@ -486,7 +554,8 @@ def _presented_response(cand: score_lunch.ScoredCandidate, ranked: List[score_lu
 def cmd_build_score_calc(args: argparse.Namespace) -> int:
     seed = parse_run_seed(args.seed) if args.seed else None
     as_of = str(getattr(args, "as_of", "") or "").strip() or None
-    req = _build_request(
+    store_path, my_path = _coupon_paths_from_args(args)
+    req, coupon_warnings = _build_request(
         args.profile,
         Path(args.menu),
         Path(args.details_dir),
@@ -494,8 +563,10 @@ def cmd_build_score_calc(args: argparse.Namespace) -> int:
         history_path=str(getattr(args, "history_file", "") or "") or None,
         as_of=as_of,
         seed=seed,
+        store_coupons=store_path,
+        my_coupons=my_path,
     )
-    warnings: List[str] = []
+    warnings: List[str] = list(coupon_warnings)
     passed: List[score_lunch.ScoredCandidate] = []
     for c in req.get("candidates") or []:
         if not isinstance(c, dict):
@@ -509,6 +580,9 @@ def cmd_build_score_calc(args: argparse.Namespace) -> int:
             meta["drinkCodes"] = [str(x) for x in c["drinkCodes"] if x]
         if c.get("samePriceExtraFries"):
             meta["samePriceExtraFries"] = True
+        for key in ("couponId", "couponCode", "couponPriceLabel"):
+            if c.get(key):
+                meta[key] = c[key]
         cand = score_lunch.ScoredCandidate(
             rotation_key=str(c.get("rotationKey") or ""),
             human_summary=str(c.get("humanSummary") or ""),
@@ -525,7 +599,7 @@ def cmd_build_score_calc(args: argparse.Namespace) -> int:
         passed.append(cand)
     score_lunch.apply_family_rotation(passed, req)
     score_lunch.apply_exposure_rotation(passed, req)
-    ranked = sorted(passed, key=lambda c: (-c.score, c.price_fen, c.rotation_key))
+    ranked = sorted(passed, key=lambda c: (-c.score, score_lunch.sort_price_fen(c), c.rotation_key))
     presented_cands = score_lunch.select_presented(ranked, req, seed=seed)
     presentation = req.get("_presentedDiagnostics") or {}
     for note in presentation.get("notes") or []:
@@ -563,6 +637,7 @@ def cmd_build_score_calc(args: argparse.Namespace) -> int:
         "presented": presented,
         "rankedCount": len(ranked),
         "presentation": presentation,
+        "couponContext": req.get("couponContext"),
         "familyDiagnostics": family_diag,
         "newItemDiagnostics": bc.real_new_diagnostics(
             req.get("menuSnapshot") or {},
@@ -731,6 +806,35 @@ def _estimate_presented_row(row: Mapping[str, Any]) -> Dict[str, Any]:
     """Force 估价 card fields; keep presentLabel order from build-score-calc."""
     out = dict(row)
     price_fen = int(out.get("priceFen") or 0)
+    coupon_label = str(out.get("priceLabel") or "")
+    if out.get("couponId") or coupon_label in (
+        coupon_snapshots.COUPON_LABEL_POST_DISCOUNT,
+        coupon_snapshots.COUPON_LABEL_UNKNOWN,
+    ):
+        label = coupon_label or coupon_snapshots.COUPON_LABEL_UNKNOWN
+        status = quote_state.PriceStatus(
+            quote_state.ESTIMATE,
+            price_fen,
+            None,
+            False,
+            True,
+            label,
+            "coupon_estimate",
+        )
+        base = quote_state.strip_price_suffix(str(out.get("humanSummary") or ""))
+        out["payableFen"] = None
+        out["priceVerified"] = False
+        out["priceState"] = quote_state.ESTIMATE
+        out["priceLabel"] = label
+        out["needsQuoteBeforeConfirm"] = True
+        out["quoteReason"] = status.reason
+        if label in base or status.price_text in base:
+            out["humanSummary"] = base
+        else:
+            out["humanSummary"] = quote_state.compose_summary(base, status)
+        out["phase"] = "estimate_awaiting_quote"
+        out["orderCreated"] = False
+        return out
     status = quote_state.PriceStatus(
         quote_state.ESTIMATE,
         price_fen,
@@ -893,6 +997,7 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
             timer.finish(status="error")
         return 2
 
+    store_path, my_path = _coupon_paths_from_args(args)
     ingest_args = argparse.Namespace(
         profile=args.profile,
         raw=str(raw_path),
@@ -900,6 +1005,9 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
         out_dir=str(out_dir),
         expires_at=None,
         reservation_date=str(getattr(args, "reservation_date", "") or ""),
+        store_coupons=str(store_path) if store_path else "",
+        my_coupons=str(my_path) if my_path else "",
+        coupons_dir=str(getattr(args, "coupons_dir", "") or ""),
     )
 
     def do_ingest_menu() -> int:
@@ -916,6 +1024,7 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
     menu_fp = str(manifest.get("menuFingerprint") or stable_menu_fingerprint(noon_menu))
 
     req = load_profile_request(args.profile)
+    attach_coupon_snapshots(req, store_path, my_path, as_of=as_of)
 
     details_raw_dir = str(getattr(args, "details_raw_dir", "") or "").strip()
     explicit_raw = Path(details_raw_dir) if details_raw_dir else None
@@ -925,7 +1034,12 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
 
     def do_check_menu() -> Dict[str, Any]:
         return evaluate_prewarm_match(
-            prewarm_dir, noon_menu, req=req, raw_dirs=raw_detail_dirs or None, reference_day=ref_day
+            prewarm_dir,
+            noon_menu,
+            req=req,
+            raw_dirs=raw_detail_dirs or None,
+            reference_day=ref_day,
+            store_coupons_path=store_path,
         )
 
     check = stage("check-menu", do_check_menu)
@@ -987,6 +1101,9 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
         history_file=str(getattr(args, "history_file", "") or "") or None,
         as_of=as_of or "",
         out_dir=str(out_dir),
+        store_coupons=str(getattr(args, "store_coupons", "") or ""),
+        my_coupons=str(getattr(args, "my_coupons", "") or ""),
+        coupons_dir=str(getattr(args, "coupons_dir", "") or ""),
     )
 
     def do_build_score_calc() -> int:
@@ -994,7 +1111,9 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
 
     build_rc = stage("build-score-calc", do_build_score_calc)
     if build_rc != 0:
-        topup = topup_codes_after_failed_build(noon_menu, req, details_dir, raw_detail_dirs or None)
+        topup = topup_codes_after_failed_build(
+            noon_menu, req, details_dir, raw_detail_dirs or None, store_coupons_path=store_path
+        )
         if topup:
             body = {
                 "status": "need_details",
@@ -1163,6 +1282,25 @@ def add_cache_root(parser: argparse.ArgumentParser, required: bool = True) -> No
     parser.add_argument("--cache-root", "--root", dest="cache_root", required=required, help="isolated cache root")
 
 
+def add_coupon_snapshot_args(parser: argparse.ArgumentParser) -> None:
+    """Optional MCP coupon snapshots (see docs/coupon-snapshots.md)."""
+    parser.add_argument(
+        "--store-coupons",
+        default="",
+        help="query-store-coupons write_to_file JSON (optional)",
+    )
+    parser.add_argument(
+        "--my-coupons",
+        default="",
+        help="query-my-coupons write_to_file JSON (optional)",
+    )
+    parser.add_argument(
+        "--coupons-dir",
+        default="",
+        help="directory containing store-coupons.json and/or my-coupons.json (optional)",
+    )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Offline lunch recommend run steps (never calls MCP)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1178,6 +1316,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default="",
         help='cache isolation override (e.g. "YYYY-MM-DD 12:00" for prewarm; default profile reservationDate)',
     )
+    add_coupon_snapshot_args(im)
 
     idet = sub.add_parser("ingest-details")
     idet.add_argument("--profile", required=True)
@@ -1212,6 +1351,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="request/run date YYYY-MM-DD for the history window; default: calendar --seed, else reservationDate, else Asia/Shanghai today",
     )
     bsc.add_argument("--out-dir", required=True)
+    add_coupon_snapshot_args(bsc)
 
     mq = sub.add_parser("merge-quotes")
     mq.add_argument("--profile", required=True)
@@ -1251,6 +1391,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     rn.add_argument("--wrapper", default="", help="optional MCP wrapper path for timer dependency stat")
     rn.add_argument("--write-pending", default="", help="optional explicit pending JSON path (dated or dedicated)")
     rn.add_argument("--swap", action="store_true", help="re-run after skip/swap was recorded elsewhere")
+    add_coupon_snapshot_args(rn)
 
     args = ap.parse_args(argv)
     if args.cmd == "ingest-menu":

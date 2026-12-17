@@ -97,7 +97,8 @@
           "dual_1plus1",
           "dabao",
           "coffee_combo",
-          "classic_three"
+          "classic_three",
+          "coupon_meal"
         ]
       },
       "description": "build_candidates 家族；也可由 prefs.priority 推断"
@@ -123,7 +124,8 @@
               "mcard_four",
               "dual_1plus1",
               "coffee",
-              "classic_three"
+              "classic_three",
+              "coupon_meal"
             ]
           },
           "minItems": 1,

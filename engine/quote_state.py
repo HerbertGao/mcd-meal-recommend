@@ -41,7 +41,10 @@ PRICE_LABELS = {
 # Trailing price clauses produced by callers. Kept narrow on purpose: only the
 # end of the summary is rewritten, item names are never touched.
 _PRICE_SUFFIX_RE = re.compile(
-    r"(\s*(?:[，,、;；]\s*)?(?:实付|应付|估价|约|共计|合计)?\s*[≈~约]?\s*[¥￥]\s*\d+(?:\.\d+)?\s*元?)\s*$"
+    r"(\s*(?:[，,、;；]\s*)?(?:实付|应付|估价|券后估价|券价待核|约|共计|合计)?\s*[≈~约]?\s*[¥￥]\s*\d+(?:\.\d+)?\s*元?)\s*$"
+)
+_COUPON_LABEL_SUFFIX_RE = re.compile(
+    r"(\s*(?:[，,、;；]\s*)?(?:券后估价|券价待核))\s*$"
 )
 _CONTEXT_KEYS = (
     "storeCode",
@@ -279,11 +282,19 @@ def price_status(
             meta.get("quoteAgeSeconds"),
         )
 
+    coupon_label = str(meta.get("couponPriceLabel") or "").strip()
+    if coupon_label and coupon_label not in (PRICE_LABELS[QUOTED], PRICE_LABELS[STALE]):
+        return PriceStatus(ESTIMATE, price_fen, None, False, True, coupon_label, "coupon_estimate")
+
     return PriceStatus(ESTIMATE, price_fen, None, False, True, PRICE_LABELS[ESTIMATE], "no_quote")
 
 
 def render_price_text(status: PriceStatus) -> str:
     yuan = f"¥{status.price_fen / 100:.1f}"
+    if status.label == "券价待核":
+        return "券价待核"
+    if status.label == "券后估价":
+        return f"券后估价 {yuan}"
     if status.state == QUOTED and status.payable_fen:
         paid = f"¥{status.payable_fen / 100:.1f}"
         if status.payable_fen != status.price_fen:
@@ -297,7 +308,8 @@ def render_price_text(status: PriceStatus) -> str:
 def strip_price_suffix(summary: str) -> str:
     """Remove a trailing price clause so summaries can be compared by items."""
     text = str(summary or "").strip()
-    return _PRICE_SUFFIX_RE.sub("", text).strip()
+    text = _PRICE_SUFFIX_RE.sub("", text).strip()
+    return _COUPON_LABEL_SUFFIX_RE.sub("", text).strip()
 
 
 def compose_summary(item_summary: str, status: PriceStatus, *, suffix: str = "") -> str:

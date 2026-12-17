@@ -22,12 +22,16 @@ def is_delivery(req: dict[str, Any]) -> bool:
 
 def payable_fen(cand: Any, req: dict[str, Any]) -> int | None:
     """Return the amount actually charged, or None when it is still unknown."""
-    if getattr(cand, "meta", None) and isinstance(getattr(cand, "meta"), dict):
-        if cand.meta.get("quoteStale") or cand.meta.get("quoteRejected"):
+    meta = getattr(cand, "meta", None)
+    if isinstance(meta, dict):
+        if meta.get("quoteStale") or meta.get("quoteRejected"):
             return None
     quoted = getattr(cand, "payable_fen", None)
     if isinstance(quoted, int) and quoted > 0 and bool(getattr(cand, "price_verified", False)):
         return quoted
+    if isinstance(meta, dict):
+        if meta.get("couponId") and str(meta.get("couponPriceLabel") or "") == "券价待核":
+            return None
     if is_delivery(req):
         # Delivery totals are only trustworthy once calculate-price has quoted them.
         return None
