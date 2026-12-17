@@ -50,18 +50,35 @@ class CouponSnapshotParseTest(unittest.TestCase):
     def test_unknown_coupon_sorts_after_known_price(self):
         known = {
             "listPriceFen": 1790,
-            "couponId": "a",
+            "couponId": "FAKECOUPONID0001",
             "couponPriceLabel": coupon_snapshots.COUPON_LABEL_POST_DISCOUNT,
         }
         unknown = {
             "listPriceFen": 0,
-            "couponId": "b",
+            "couponId": "FAKECOUPONID0002",
             "couponPriceLabel": coupon_snapshots.COUPON_LABEL_UNKNOWN,
         }
         self.assertLess(
             coupon_snapshots.effective_sort_price_fen_for_cand(known),
             coupon_snapshots.effective_sort_price_fen_for_cand(unknown),
         )
+
+    def test_trim_within_key_prefers_known_coupon_price(self):
+        known = {
+            "listPriceFen": 1790,
+            "couponId": "FAKECOUPONID0001",
+            "couponPriceLabel": coupon_snapshots.COUPON_LABEL_POST_DISCOUNT,
+            "rotationKey": "cp0001",
+            "tags": ["coupon_meal"],
+        }
+        unknown = {
+            "listPriceFen": 0,
+            "couponId": "FAKECOUPONID0002",
+            "couponPriceLabel": coupon_snapshots.COUPON_LABEL_UNKNOWN,
+            "rotationKey": "cp0002",
+            "tags": ["coupon_meal"],
+        }
+        self.assertLess(bc._trim_within_key(known), bc._trim_within_key(unknown))
 
 
 class CouponEngineIntegrationTest(unittest.TestCase):
