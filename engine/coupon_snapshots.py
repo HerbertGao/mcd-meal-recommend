@@ -88,8 +88,49 @@ def load_json_path(path: Optional[Path]) -> Tuple[Optional[Any], Optional[str]]:
         return None, f"missing:{path}"
     try:
         return json.loads(path.read_text(encoding="utf-8")), None
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         return None, f"unreadable:{path}:{exc}"
+
+
+def reference_moment(as_of: Optional[str] = None, *, now: Optional[datetime] = None) -> datetime:
+    """Date-only ``as-of`` anchors at noon CST so lunch coupon windows apply."""
+    if now is not None:
+        return now
+    raw = str(as_of or "").strip()
+    if not raw:
+        return datetime.now(CST)
+    day = raw[:10]
+    try:
+        date.fromisoformat(day)
+    except ValueError:
+        return datetime.now(CST)
+    if len(raw) > 10 and ("T" in raw or " " in raw[10:11:]):
+        parsed = _parse_dt(raw)
+        if parsed:
+            return parsed
+    return datetime.fromisoformat(f"{day}T12:00:00").replace(tzinfo=CST)
+
+
+def store_product_codes_for_details(store_path: Optional[Path]) -> Tuple[List[str], List[str]]:
+    """Product codes from store snapshot only (no my-coupons clock gating for prefetch)."""
+    warnings: List[str] = []
+    if store_path is None:
+        return [], warnings
+    raw, err = load_json_path(store_path)
+    if err:
+        warnings.append(err)
+        return [], warnings
+    if raw is None:
+        return [], warnings
+    codes: set = set()
+    for row in parse_store_coupons_payload(raw):
+        products = row.get("products") or []
+        if not products or not isinstance(products[0], dict):
+            continue
+        pcode = str(products[0].get("productCode") or "").strip()
+        if pcode:
+            codes.add(pcode)
+    return sorted(codes), warnings
 
 
 def parse_store_coupons_payload(data: Any) -> List[Dict[str, Any]]:
@@ -168,6 +209,8 @@ def _within_trade_window(
     now: datetime,
     weekday: int,
     clock: time,
+    *,
+    check_intraday: bool = True,
 ) -> Optional[str]:
     if int(my_row.get("enable") or 0) != 1:
         return "disabled"
@@ -184,6 +227,8 @@ def _within_trade_window(
     weekdays = my_row.get("weekdays") or []
     if weekdays and int(weekday) not in {int(x) for x in weekdays}:
         return "weekday_mismatch"
+    if not check_intraday:
+        return None
     if int(my_row.get("isAllTradeTime") or 0) == 1:
         return None
     periods = my_row.get("tradeTimePeriods") or []
@@ -218,6 +263,7 @@ def filter_coupon_offers(
     *,
     now: Optional[datetime] = None,
     meal_period: str = "lunch",
+    check_intraday: bool = True,
 ) -> Tuple[List[CouponOffer], List[str]]:
     """Join store coupons with my-coupons; drop breakfast / invalid rows."""
     notes: List[str] = []
@@ -245,7 +291,9 @@ def filter_coupon_offers(
             if meal_period == "lunch" and is_breakfast_only_periods(my_detail.get("tradeTimePeriods") or []):
                 notes.append(f"filtered:breakfast_coupon:{cid}")
                 continue
-            trade_note = _within_trade_window(my_detail, moment, weekday, clock)
+            trade_note = _within_trade_window(
+                my_detail, moment, weekday, clock, check_intraday=check_intraday
+            )
             if trade_note:
                 notes.append(f"filtered:{trade_note}:{cid}")
                 continue
@@ -274,6 +322,8 @@ def build_coupon_context(
     req: Mapping[str, Any],
     *,
     now: Optional[datetime] = None,
+    as_of: Optional[str] = None,
+    check_intraday: bool = True,
 ) -> Optional[CouponContext]:
     if store_path is None and my_path is None:
         return None
@@ -301,7 +351,15 @@ def build_coupon_context(
         if not my_by_id:
             ctx.warnings.append("my_coupons_empty")
     meal_period = str(req.get("mealPeriod") or "lunch")
-    offers, notes = filter_coupon_offers(store_rows, my_by_id, req, now=now, meal_period=meal_period)
+    moment = reference_moment(as_of, now=now)
+    offers, notes = filter_coupon_offers(
+        store_rows,
+        my_by_id,
+        req,
+        now=moment,
+        meal_period=meal_period,
+        check_intraday=check_intraday,
+    )
     ctx.warnings.extend(notes)
     ctx.offers = offers
     return ctx

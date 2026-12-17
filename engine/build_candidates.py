@@ -2618,7 +2618,7 @@ def expand_coupon_meals(
             rounds = rounds_of(det)
         except ContractError:
             continue
-        if len(rounds) < 2:
+        if len(rounds) != 2:
             continue
         main_round, drink_round = rounds[0], rounds[-1]
         for r in rounds:
@@ -2636,7 +2636,13 @@ def expand_coupon_meals(
             mains = list(main_round.get("choices") or [])
         if not mains:
             continue
-        main = next((c for c in mains if c.get("isDefault")), mains[0])
+        def _is_default_choice(ch: Dict[str, Any]) -> bool:
+            raw = ch.get("raw") if isinstance(ch.get("raw"), dict) else ch
+            if not isinstance(raw, dict):
+                return False
+            return int(raw.get("isDefault") or 0) == 1
+
+        main = next((c for c in mains if _is_default_choice(c)), mains[0])
         discount_fen = row.get("discountFen")
         list_fen: Optional[int] = None
         if isinstance(discount_fen, int) and discount_fen > 0:
@@ -2646,19 +2652,21 @@ def expand_coupon_meals(
                 list_fen = price_for(pcode, menu)
             except ContractError:
                 list_fen = None
+        if list_fen is None:
+            continue
         drinks = select_drinks(
             drink_round.get("choices") or [],
             prefer,
             False,
-            list_fen or 0,
+            list_fen,
             [main],
-            budget_fen if list_fen else None,
+            budget_fen,
             limit=4,
         )
         if not drinks:
             continue
         for drink in drinks:
-            combo_fen = list_fen if list_fen is not None else 0
+            combo_fen = list_fen + int(main.get("diffFen") or 0) + int(drink.get("diffFen") or 0)
             if budget_fen > 0 and combo_fen > budget_fen:
                 continue
             cand = build_round_combo(

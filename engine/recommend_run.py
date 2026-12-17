@@ -152,9 +152,10 @@ def topup_codes_after_failed_build(
     req: Mapping[str, Any],
     details_dir: Path,
     raw_dirs: Optional[Sequence[Path]],
+    store_coupons_path: Optional[Path] = None,
 ) -> List[str]:
     """Smallest follow-up fetch list when the candidate pool cannot present A/B/C."""
-    needed = needed_detail_codes(dict(menu), req)
+    needed = needed_detail_codes(dict(menu), req, store_coupons_path=store_coupons_path)
     missing = missing_detail_codes(details_dir, needed, raw_dirs=raw_dirs)
     if not missing:
         return []
@@ -214,13 +215,9 @@ def attach_coupon_snapshots(
     warnings: List[str] = []
     if store_path is None and my_path is None:
         return warnings
-    moment: Optional[datetime] = None
-    if as_of:
-        try:
-            moment = datetime.fromisoformat(str(as_of)[:10]).replace(tzinfo=CST)
-        except ValueError:
-            moment = None
-    ctx = coupon_snapshots.build_coupon_context(store_path, my_path, req, now=moment)
+    ctx = coupon_snapshots.build_coupon_context(
+        store_path, my_path, req, as_of=as_of, check_intraday=True
+    )
     if ctx is None:
         return warnings
     warnings.extend(ctx.warnings)
@@ -234,6 +231,7 @@ def needed_detail_codes(
     req: Mapping[str, Any],
     details: Optional[Dict[str, Any]] = None,
     coupon_ctx: Optional[coupon_snapshots.CouponContext] = None,
+    store_coupons_path: Optional[Path] = None,
 ) -> List[str]:
     details = details or {}
     budget = int(req.get("budgetFen") or 3500)
@@ -259,6 +257,8 @@ def needed_detail_codes(
                 codes.add(str(row["productCode"]))
     elif ctx is not None:
         codes.update(ctx.product_codes())
+    store_extra, _warn = coupon_snapshots.store_product_codes_for_details(store_coupons_path)
+    codes.update(store_extra)
     return sorted(c for c in codes if c)
 
 
@@ -284,8 +284,7 @@ def cmd_ingest_menu(args: argparse.Namespace) -> int:
     slim_path = out_dir / "menu-slim.json"
     _write_json(slim_path, menu)
     store_path, my_path = _coupon_paths_from_args(args)
-    coupon_ctx = coupon_snapshots.build_coupon_context(store_path, my_path, req)
-    needed = needed_detail_codes(menu, req, coupon_ctx=coupon_ctx)
+    needed = needed_detail_codes(menu, req, store_coupons_path=store_path)
     _write_json(
         out_dir / "needed-details.json",
         {"menuFingerprint": fp, "productCodes": needed, "count": len(needed)},
@@ -392,6 +391,7 @@ def evaluate_prewarm_match(
     req: Mapping[str, Any],
     raw_dirs: Optional[Sequence[Path]] = None,
     reference_day: Optional[str] = None,
+    store_coupons_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Decide whether same-day prewarm combo files are reusable; no MCP, no fingerprint gate.
 
@@ -421,7 +421,7 @@ def evaluate_prewarm_match(
             "prewarmDay": prewarm_day,
             "referenceDay": ref_day,
         }
-    needed = needed_detail_codes(dict(noon_menu), req)
+    needed = needed_detail_codes(dict(noon_menu), req, store_coupons_path=store_coupons_path)
     dirs = list(raw_dirs or [])
     if not dirs:
         prewarm_raw = _prewarm_details_raw_dir(prewarm_dir)
@@ -828,7 +828,10 @@ def _estimate_presented_row(row: Mapping[str, Any]) -> Dict[str, Any]:
         out["priceLabel"] = label
         out["needsQuoteBeforeConfirm"] = True
         out["quoteReason"] = status.reason
-        out["humanSummary"] = quote_state.compose_summary(base, status)
+        if label in base or status.price_text in base:
+            out["humanSummary"] = base
+        else:
+            out["humanSummary"] = quote_state.compose_summary(base, status)
         out["phase"] = "estimate_awaiting_quote"
         out["orderCreated"] = False
         return out
@@ -994,6 +997,7 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
             timer.finish(status="error")
         return 2
 
+    store_path, my_path = _coupon_paths_from_args(args)
     ingest_args = argparse.Namespace(
         profile=args.profile,
         raw=str(raw_path),
@@ -1001,6 +1005,9 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
         out_dir=str(out_dir),
         expires_at=None,
         reservation_date=str(getattr(args, "reservation_date", "") or ""),
+        store_coupons=str(store_path) if store_path else "",
+        my_coupons=str(my_path) if my_path else "",
+        coupons_dir=str(getattr(args, "coupons_dir", "") or ""),
     )
 
     def do_ingest_menu() -> int:
@@ -1017,6 +1024,7 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
     menu_fp = str(manifest.get("menuFingerprint") or stable_menu_fingerprint(noon_menu))
 
     req = load_profile_request(args.profile)
+    attach_coupon_snapshots(req, store_path, my_path, as_of=as_of)
 
     details_raw_dir = str(getattr(args, "details_raw_dir", "") or "").strip()
     explicit_raw = Path(details_raw_dir) if details_raw_dir else None
@@ -1026,7 +1034,12 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
 
     def do_check_menu() -> Dict[str, Any]:
         return evaluate_prewarm_match(
-            prewarm_dir, noon_menu, req=req, raw_dirs=raw_detail_dirs or None, reference_day=ref_day
+            prewarm_dir,
+            noon_menu,
+            req=req,
+            raw_dirs=raw_detail_dirs or None,
+            reference_day=ref_day,
+            store_coupons_path=store_path,
         )
 
     check = stage("check-menu", do_check_menu)
@@ -1098,7 +1111,9 @@ def cmd_run_noon(args: argparse.Namespace) -> int:
 
     build_rc = stage("build-score-calc", do_build_score_calc)
     if build_rc != 0:
-        topup = topup_codes_after_failed_build(noon_menu, req, details_dir, raw_detail_dirs or None)
+        topup = topup_codes_after_failed_build(
+            noon_menu, req, details_dir, raw_detail_dirs or None, store_coupons_path=store_path
+        )
         if topup:
             body = {
                 "status": "need_details",

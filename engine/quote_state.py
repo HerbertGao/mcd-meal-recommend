@@ -41,7 +41,10 @@ PRICE_LABELS = {
 # Trailing price clauses produced by callers. Kept narrow on purpose: only the
 # end of the summary is rewritten, item names are never touched.
 _PRICE_SUFFIX_RE = re.compile(
-    r"(\s*(?:[，,、;；]\s*)?(?:实付|应付|估价|约|共计|合计)?\s*[≈~约]?\s*[¥￥]\s*\d+(?:\.\d+)?\s*元?)\s*$"
+    r"(\s*(?:[，,、;；]\s*)?(?:实付|应付|估价|券后估价|券价待核|约|共计|合计)?\s*[≈~约]?\s*[¥￥]\s*\d+(?:\.\d+)?\s*元?)\s*$"
+)
+_COUPON_LABEL_SUFFIX_RE = re.compile(
+    r"(\s*(?:[，,、;；]\s*)?(?:券后估价|券价待核))\s*$"
 )
 _CONTEXT_KEYS = (
     "storeCode",
@@ -305,7 +308,8 @@ def render_price_text(status: PriceStatus) -> str:
 def strip_price_suffix(summary: str) -> str:
     """Remove a trailing price clause so summaries can be compared by items."""
     text = str(summary or "").strip()
-    return _PRICE_SUFFIX_RE.sub("", text).strip()
+    text = _PRICE_SUFFIX_RE.sub("", text).strip()
+    return _COUPON_LABEL_SUFFIX_RE.sub("", text).strip()
 
 
 def compose_summary(item_summary: str, status: PriceStatus, *, suffix: str = "") -> str:

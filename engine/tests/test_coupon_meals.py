@@ -25,6 +25,19 @@ def load(path: Path):
 
 
 class CouponSnapshotParseTest(unittest.TestCase):
+    def test_reference_moment_date_only_uses_noon_cst(self):
+        m = coupon_snapshots.reference_moment("2026-12-17")
+        self.assertEqual(m.hour, 12)
+        self.assertEqual(m.tzinfo, CST)
+
+    def test_load_json_path_rejects_non_utf8(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.json"
+            bad.write_bytes(b"\xff\xfe")
+            raw, err = coupon_snapshots.load_json_path(bad)
+            self.assertIsNone(raw)
+            self.assertIn("unreadable", err or "")
+
     def test_breakfast_coupon_filtered(self):
         my = load(COUPONS / "my-coupons.fake.json")
         by_id = coupon_snapshots.parse_my_coupons_payload(my)
@@ -135,6 +148,48 @@ class CouponEngineIntegrationTest(unittest.TestCase):
         req["couponContext"] = {"offers": [{"productCode": "9900017099"}]}
         codes = recommend_run.needed_detail_codes(self.menu, req)
         self.assertIn("9900017099", codes)
+
+    def test_needed_detail_codes_from_store_path_without_my_coupons(self):
+        req = self._req()
+        codes = recommend_run.needed_detail_codes(
+            self.menu, req, store_coupons_path=COUPONS / "store-coupons.fake.json"
+        )
+        self.assertIn("9900017099", codes)
+
+    def test_expand_skips_offer_without_known_price(self):
+        moment = datetime(2026, 12, 17, 12, 0, tzinfo=CST)
+        ctx = coupon_snapshots.build_coupon_context(
+            COUPONS / "store-coupons.fake.json",
+            COUPONS / "my-coupons.fake.json",
+            self._req(),
+            now=moment,
+        )
+        assert ctx is not None
+        ctx_dict = ctx.as_dict()
+        for row in ctx_dict.get("offers") or []:
+            if isinstance(row, dict):
+                row.pop("discountFen", None)
+        cands = bc.expand_coupon_meals(
+            self.details,
+            self.menu,
+            self._req()["prefs"],
+            ctx_dict,
+            ["3071"],
+            "0-0",
+            3500,
+        )
+        self.assertEqual(cands, [])
+
+    def test_as_of_date_only_keeps_lunch_coupon(self):
+        ctx = coupon_snapshots.build_coupon_context(
+            COUPONS / "store-coupons.fake.json",
+            COUPONS / "my-coupons.fake.json",
+            self._req(),
+            as_of="2026-12-17",
+        )
+        self.assertIsNotNone(ctx)
+        assert ctx is not None
+        self.assertEqual(len(ctx.offers), 1)
 
     def test_hard_filter_allows_two_piece_coupon(self):
         moment = datetime(2026, 12, 17, 12, 0, tzinfo=CST)
