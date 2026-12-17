@@ -16,7 +16,7 @@ import build_candidates as bc  # noqa: E402
 import coupon_snapshots  # noqa: E402
 import recommend_run  # noqa: E402
 import score_lunch  # noqa: E402
-from budget import payable_fen  # noqa: E402
+from budget import budget_check, payable_fen  # noqa: E402
 
 CST = timezone(timedelta(hours=8))
 
@@ -315,11 +315,11 @@ class CouponScoreLunchPathTest(unittest.TestCase):
                     "roundList": [
                         {
                             "round": "1",
-                            "comboItemList": [{"code": "1010", "name": "假堡"}],
+                            "comboItemList": [{"code": "1010", "name": "假堡", "quantity": 1}],
                         },
                         {
                             "round": "2",
-                            "comboItemList": [{"code": "3071", "name": "假可乐"}],
+                            "comboItemList": [{"code": "3071", "name": "假可乐", "quantity": 1}],
                         },
                     ],
                 }
@@ -364,6 +364,48 @@ class CouponScoreLunchPathTest(unittest.TestCase):
         )
         self.assertIsNone(payable_fen(pending, req))
         self.assertIsNone(score_lunch.hard_filter(pending, req))
+
+    def test_quoted_pending_coupon_uses_verified_payable(self):
+        from copy import deepcopy
+
+        unknown = self._coupon_cand_dict()
+        rk = unknown["rotationKey"]
+        moment = datetime.now(CST) - timedelta(seconds=30)
+        quote = {
+            "price": 1990,
+            "productPrice": 1990,
+            "quotedAt": moment.isoformat(),
+            "items": deepcopy(unknown["items"]),
+            "dining": "eat-in",
+        }
+        req = {
+            "budgetFen": 2000,
+            "orderType": 1,
+            "beType": 1,
+            "mealPeriod": "lunch",
+            "dining": "eat-in",
+            "quoteTtlMinutes": 30,
+            "candidates": [unknown],
+            "priceQuotes": {rk: quote},
+            "prefs": {"satiety": "high"},
+            "satiety": {
+                "requireMain": True,
+                "requireSideOrChicken": True,
+                "requireDrink": True,
+                "forbidDrinkOnlyCombo": True,
+            },
+        }
+        loaded, _warnings = score_lunch.candidates_from_request(req)
+        self.assertEqual(len(loaded), 1)
+        cand = loaded[0]
+        self.assertTrue(cand.price_verified)
+        self.assertEqual(cand.payable_fen, 1990)
+        self.assertEqual(cand.meta.get("couponPriceLabel"), coupon_snapshots.COUPON_LABEL_UNKNOWN)
+        self.assertEqual(payable_fen(cand, req), 1990)
+        self.assertIsNone(budget_check(cand, req))
+        over_req = dict(req)
+        over_req["budgetFen"] = 1989
+        self.assertEqual(budget_check(cand, over_req), "over_budget_payable:1990>1989")
 
 
 class CouponRunNoonSmokeTest(unittest.TestCase):
