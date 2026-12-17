@@ -377,6 +377,8 @@ class CouponScoreLunchPathTest(unittest.TestCase):
             "quotedAt": moment.isoformat(),
             "items": deepcopy(unknown["items"]),
             "dining": "eat-in",
+            "beType": 1,
+            "orderType": 1,
         }
         req = {
             "budgetFen": 2000,
