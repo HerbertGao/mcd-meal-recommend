@@ -213,7 +213,7 @@ def _order_context_ok(my_row: Dict[str, Any], req: Mapping[str, Any]) -> Optiona
 
 def filter_coupon_offers(
     store_rows: Sequence[Mapping[str, Any]],
-    my_by_id: Mapping[str, Mapping[str, Any]],
+    my_by_id: Dict[str, Dict[str, Any]],
     req: Mapping[str, Any],
     *,
     now: Optional[datetime] = None,
@@ -238,17 +238,18 @@ def filter_coupon_offers(
             notes.append(f"skip_store_row:no_product:{cid}")
             continue
         my_row = my_by_id.get(cid)
+        my_detail: Optional[Dict[str, Any]] = dict(my_row) if my_row is not None else None
         discount_fen: Optional[int] = None
-        if my_row:
-            discount_fen = yuan_to_fen((my_row.get("discountInfo") or {}).get("discountValue"))
-            if meal_period == "lunch" and is_breakfast_only_periods(my_row.get("tradeTimePeriods") or []):
+        if my_detail is not None:
+            discount_fen = yuan_to_fen((my_detail.get("discountInfo") or {}).get("discountValue"))
+            if meal_period == "lunch" and is_breakfast_only_periods(my_detail.get("tradeTimePeriods") or []):
                 notes.append(f"filtered:breakfast_coupon:{cid}")
                 continue
-            trade_note = _within_trade_window(my_row, moment, weekday, clock)
+            trade_note = _within_trade_window(my_detail, moment, weekday, clock)
             if trade_note:
                 notes.append(f"filtered:{trade_note}:{cid}")
                 continue
-            ctx_note = _order_context_ok(my_row, req)
+            ctx_note = _order_context_ok(my_detail, req)
             if ctx_note:
                 notes.append(f"filtered:{ctx_note}:{cid}")
                 continue
@@ -261,7 +262,7 @@ def filter_coupon_offers(
                 product_name=str(product.get("productName") or title),
                 title=title,
                 discount_fen=discount_fen,
-                my_row=dict(my_row) if my_row else None,
+                my_row=my_detail,
             )
         )
     return out, notes
