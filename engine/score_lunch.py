@@ -292,6 +292,12 @@ class ScoredCandidate:
                         out.append(code)
         return out
 
+    def product_names(self) -> List[str]:
+        return [str(it.get("productName") or "") for it in self.items]
+
+    def product_codes(self) -> List[str]:
+        return [str(it.get("productCode") or "") for it in self.items]
+
 
 def sort_price_fen(cand: ScoredCandidate) -> int:
     meta = cand.meta if isinstance(cand.meta, dict) else {}
@@ -300,12 +306,6 @@ def sort_price_fen(cand: ScoredCandidate) -> int:
         coupon_price_label=str(meta.get("couponPriceLabel") or ""),
         coupon_id=str(meta.get("couponId") or ""),
     )
-
-    def product_names(self) -> List[str]:
-        return [str(it.get("productName") or "") for it in self.items]
-
-    def product_codes(self) -> List[str]:
-        return [str(it.get("productCode") or "") for it in self.items]
 
 
 def now_cst_iso() -> str:
