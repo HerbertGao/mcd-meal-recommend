@@ -240,6 +240,7 @@ BASE_CAPS = {
     "mcard_four": 18.0,
     "dual_1plus1": 16.0,
     "classic_three": 12.0,  # below mcard/dual; diversifyByFamily still lifts into Top-K
+    "coupon_meal": 20.0,
     "coffee": 14.0,
 }
 
@@ -478,11 +479,13 @@ def hard_filter(
     require_drink = satiety_cfg.get("requireDrink", True)
     forbid_thin = satiety_cfg.get("forbidDrinkOnlyCombo", True)
 
+    is_coupon = "coupon_meal" in set(cand.tags or []) or str(cand.meta.get("couponId") or "")
+
     if satiety_mode != "off":
         roles = count_roles(cand)
         if require_main and roles["main"] < 1:
             return "satiety_missing_main"
-        if require_side and roles["side"] < 1:
+        if require_side and roles["side"] < 1 and not is_coupon:
             return "satiety_missing_side_or_chicken"
         if require_drink and roles["drink"] < 1:
             return "satiety_missing_drink"
@@ -490,7 +493,7 @@ def hard_filter(
         nugget_hero = _nugget_as_hero_main(cand)
         if nugget_hero:
             return f"nugget_forbidden_as_main:{nugget_hero}"
-        if forbid_thin:
+        if forbid_thin and not is_coupon:
             # 「仅双吉+可乐」：有主食+饮品但无小食/炸鸡
             if roles["main"] >= 1 and roles["drink"] >= 1 and roles["side"] < 1:
                 return "forbid_drink_only_combo"
@@ -898,6 +901,7 @@ def priority_weights(priority: Sequence[str]) -> Dict[str, float]:
         "mcard_four",
         "dual_1plus1",
         "classic_three",
+        "coupon_meal",
         "coffee",
     ]
     # start from base
@@ -994,6 +998,7 @@ _FAMILY_PREFIXES = (
     ("sj", "dual_1plus1"),
     ("db", "dabao"),
     ("ct", "classic_three"),
+    ("cp", "coupon_meal"),
     ("bf", "coffee_combo"),
 )
 
@@ -1068,6 +1073,8 @@ def candidate_family(cand: ScoredCandidate) -> str:
         return "dual_1plus1"
     if tags & {"classic_three", "three_piece"} or (cand.rotation_key or "").startswith("ct"):
         return "classic_three"
+    if tags & {"coupon_meal"} or (cand.rotation_key or "").startswith("cp"):
+        return "coupon_meal"
     if tags & {"coffee_combo"}:
         return "coffee_combo"
     if tags & {"dabao"} or (cand.rotation_key or "").startswith("db"):
@@ -1515,6 +1522,14 @@ def score_candidate(cand: ScoredCandidate, req: Dict[str, Any]) -> None:
             ct = ct_cap * 0.55
     bd["classic_three"] = round(min(ct_cap * 1.35, ct), 2)
 
+    # --- coupon_meal ---
+    cp_cap = weights.get("coupon_meal", 0.0)
+    cp = 0.0
+    if cp_cap and ("coupon_meal" in tags or cand.meta.get("couponId")):
+        cp = cp_cap
+        if isinstance(cand.meta.get("couponPriceLabel"), str) and "券后" in cand.meta["couponPriceLabel"]:
+            cp = cp_cap * 1.05
+    bd["coupon_meal"] = round(min(cp_cap * 1.1, cp), 2)
 
     # --- coffee ---
     cf_cap = weights.get("coffee", 0.0)
@@ -2040,6 +2055,7 @@ def diversification_pool(
                 "mcard_four": "mcard_four",
                 "dual_1plus1": "dual_1plus1",
                 "classic_three": "classic_three",
+                "coupon_meal": "coupon_meal",
                 "coffee": "coffee_combo",
             }.get(p)
             if mapped and mapped in buckets and mapped not in pref_order:

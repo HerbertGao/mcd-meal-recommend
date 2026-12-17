@@ -91,7 +91,9 @@ engine/
 | `reservationDate` | 物化结果，可被 overlay 直接覆盖；`enabled=false` 时不传 MCP |
 | `mealPeriod` | 打分与硬过滤的场景键 |
 | `budgetFen` | 价格上限（分） |
-| `candidateFamilies` | `mcard_four` / `dual_1plus1` / `dabao` / `classic_three` / `coffee_combo` |
+| `candidateFamilies` | `mcard_four` / `dual_1plus1` / `dabao` / `classic_three` / `coupon_meal` / `coffee_combo` |
+
+券快照（可选）：见 [docs/coupon-snapshots.md](../docs/coupon-snapshots.md)。
 
 打印履约摘要（不扩候选、不下单）：
 

@@ -279,11 +279,19 @@ def price_status(
             meta.get("quoteAgeSeconds"),
         )
 
+    coupon_label = str(meta.get("couponPriceLabel") or "").strip()
+    if coupon_label and coupon_label not in (PRICE_LABELS[QUOTED], PRICE_LABELS[STALE]):
+        return PriceStatus(ESTIMATE, price_fen, None, False, True, coupon_label, "coupon_estimate")
+
     return PriceStatus(ESTIMATE, price_fen, None, False, True, PRICE_LABELS[ESTIMATE], "no_quote")
 
 
 def render_price_text(status: PriceStatus) -> str:
     yuan = f"¥{status.price_fen / 100:.1f}"
+    if status.label == "券价待核":
+        return "券价待核"
+    if status.label == "券后估价":
+        return f"券后估价 {yuan}"
     if status.state == QUOTED and status.payable_fen:
         paid = f"¥{status.payable_fen / 100:.1f}"
         if status.payable_fen != status.price_fen:

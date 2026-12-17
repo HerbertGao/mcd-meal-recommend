@@ -1,0 +1,430 @@
+{
+  "code": "9900017099",
+  "image": "https://example.invalid/redacted.png",
+  "name": "不素之霸双层牛堡两件套",
+  "rounds": [
+    {
+      "choices": [
+        {
+          "code": "4648",
+          "diffPrice": "+ ¥0",
+          "isDefault": 1,
+          "maxQuantity": -1,
+          "modification": {
+            "items": [
+              {
+                "maxValues": 1,
+                "minValues": 0,
+                "values": [
+                  {
+                    "code": "102229",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "芥末沙拉酱",
+                    "price": 0,
+                    "selectedKey": "0-1",
+                    "selectedQuantity": 1,
+                    "unselectedKey": "0-0"
+                  }
+                ]
+              }
+            ]
+          },
+          "name": "不素之霸双层牛堡",
+          "quantity": 1,
+          "supportModify": true
+        }
+      ],
+      "id": 1,
+      "maxQuantity": 1,
+      "minQuantity": 1,
+      "name": "不素之霸双层牛堡",
+      "quantity": 1
+    },
+    {
+      "choices": [
+        {
+          "code": "3050",
+          "diffPrice": "+ ¥0",
+          "isDefault": 1,
+          "maxQuantity": -1,
+          "modification": {
+            "items": [
+              {
+                "maxValues": 1,
+                "minValues": 1,
+                "values": [
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "标准",
+                    "price": 0,
+                    "selectedKey": "0-1",
+                    "selectedQuantity": 1
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "去冰",
+                    "price": 0,
+                    "selectedKey": "0-0",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "多冰",
+                    "price": 0,
+                    "selectedKey": "0-2",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "少冰",
+                    "price": 0,
+                    "selectedKey": "1-1",
+                    "selectedQuantity": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "name": "可乐中杯",
+          "quantity": 1,
+          "supportModify": true
+        },
+        {
+          "code": "3071",
+          "diffPrice": "+ ¥0",
+          "isDefault": 0,
+          "maxQuantity": -1,
+          "modification": {
+            "items": [
+              {
+                "maxValues": 1,
+                "minValues": 1,
+                "values": [
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "标准",
+                    "price": 0,
+                    "selectedKey": "0-1",
+                    "selectedQuantity": 1
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "去冰",
+                    "price": 0,
+                    "selectedKey": "0-0",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "多冰",
+                    "price": 0,
+                    "selectedKey": "0-2",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "少冰",
+                    "price": 0,
+                    "selectedKey": "1-1",
+                    "selectedQuantity": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "name": "无糖可口可乐中杯",
+          "quantity": 0,
+          "supportModify": true
+        },
+        {
+          "code": "3060",
+          "diffPrice": "+ ¥0",
+          "isDefault": 0,
+          "maxQuantity": -1,
+          "modification": {
+            "items": [
+              {
+                "maxValues": 1,
+                "minValues": 1,
+                "values": [
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "标准",
+                    "price": 0,
+                    "selectedKey": "0-1",
+                    "selectedQuantity": 1
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "去冰",
+                    "price": 0,
+                    "selectedKey": "0-0",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "多冰",
+                    "price": 0,
+                    "selectedKey": "0-2",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "少冰",
+                    "price": 0,
+                    "selectedKey": "1-1",
+                    "selectedQuantity": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "name": "雪碧中杯",
+          "quantity": 0,
+          "supportModify": true
+        },
+        {
+          "code": "521328",
+          "diffPrice": "+ ¥0",
+          "isDefault": 0,
+          "maxQuantity": -1,
+          "name": "可乐麦炫酷",
+          "quantity": 0,
+          "supportModify": false
+        },
+        {
+          "code": "521329",
+          "diffPrice": "+ ¥0",
+          "isDefault": 0,
+          "maxQuantity": -1,
+          "name": "无糖可乐麦炫酷",
+          "quantity": 0,
+          "supportModify": false
+        },
+        {
+          "code": "521335",
+          "diffPrice": "+ ¥0",
+          "isDefault": 0,
+          "maxQuantity": -1,
+          "name": "雪碧麦炫酷",
+          "quantity": 0,
+          "supportModify": false
+        },
+        {
+          "code": "521336",
+          "diffPrice": "+ ¥0",
+          "isDefault": 0,
+          "maxQuantity": -1,
+          "name": "怡泉+C麦炫酷",
+          "quantity": 0,
+          "supportModify": false
+        },
+        {
+          "code": "3505",
+          "diffPrice": "+ ¥0",
+          "isDefault": 0,
+          "maxQuantity": -1,
+          "name": "锡兰红茶",
+          "quantity": 0,
+          "supportModify": false
+        },
+        {
+          "code": "521817",
+          "diffPrice": "+ ¥0",
+          "isDefault": 0,
+          "maxQuantity": -1,
+          "modification": {
+            "items": [
+              {
+                "maxValues": 1,
+                "minValues": 1,
+                "values": [
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "标准",
+                    "price": 0,
+                    "selectedKey": "0-1",
+                    "selectedQuantity": 1
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "去冰",
+                    "price": 0,
+                    "selectedKey": "0-0",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "多冰",
+                    "price": 0,
+                    "selectedKey": "0-2",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "少冰",
+                    "price": 0,
+                    "selectedKey": "1-1",
+                    "selectedQuantity": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "name": "【美汁源】“多汁柠柠”",
+          "quantity": 0,
+          "supportModify": true
+        },
+        {
+          "code": "515281",
+          "diffPrice": "+ ¥0",
+          "isDefault": 0,
+          "maxQuantity": -1,
+          "modification": {
+            "items": [
+              {
+                "maxValues": 1,
+                "minValues": 1,
+                "values": [
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "标准",
+                    "price": 0,
+                    "selectedKey": "0-1",
+                    "selectedQuantity": 1
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "去冰",
+                    "price": 0,
+                    "selectedKey": "0-0",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "多冰",
+                    "price": 0,
+                    "selectedKey": "0-2",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "少冰",
+                    "price": 0,
+                    "selectedKey": "1-1",
+                    "selectedQuantity": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "name": "阳光柠檬红茶中杯",
+          "quantity": 0,
+          "supportModify": true
+        },
+        {
+          "code": "515520",
+          "diffPrice": "+ ¥0",
+          "isDefault": 0,
+          "maxQuantity": -1,
+          "modification": {
+            "items": [
+              {
+                "maxValues": 1,
+                "minValues": 1,
+                "values": [
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "标准",
+                    "price": 0,
+                    "selectedKey": "0-1",
+                    "selectedQuantity": 1
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "去冰",
+                    "price": 0,
+                    "selectedKey": "0-0",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "多冰",
+                    "price": 0,
+                    "selectedKey": "0-2",
+                    "selectedQuantity": 0
+                  },
+                  {
+                    "code": "200002",
+                    "maxQuantity": 1,
+                    "minQuantity": 0,
+                    "name": "少冰",
+                    "price": 0,
+                    "selectedKey": "1-1",
+                    "selectedQuantity": 0
+                  }
+                ]
+              }
+            ]
+          },
+          "name": "中杯怡泉+C",
+          "quantity": 0,
+          "supportModify": true
+        }
+      ],
+      "id": 2,
+      "maxQuantity": 1,
+      "minQuantity": 1,
+      "name": "选择饮料",
+      "quantity": 1
+    }
+  ],
+  "supportModify": false
+}

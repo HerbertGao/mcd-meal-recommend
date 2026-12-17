@@ -1,0 +1,19 @@
+{
+  "code": 200,
+  "data": [
+    {
+      "couponCode": "FAKECOUPONCODE0001",
+      "couponId": "FAKECOUPONID0001",
+      "products": [
+        {
+          "productCode": "9900017099",
+          "productName": "不素之霸双层牛堡两件套"
+        }
+      ],
+      "promotionId": "112523018",
+      "title": "不素之霸两件套",
+      "tradeDateTime": "2026-12-17 10:30:00-2026-12-17 23:59:59"
+    }
+  ],
+  "success": true
+}
