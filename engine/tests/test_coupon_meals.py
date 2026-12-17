@@ -16,6 +16,7 @@ import build_candidates as bc  # noqa: E402
 import coupon_snapshots  # noqa: E402
 import recommend_run  # noqa: E402
 import score_lunch  # noqa: E402
+from budget import payable_fen  # noqa: E402
 
 CST = timezone(timedelta(hours=8))
 
@@ -273,6 +274,75 @@ class CouponEngineIntegrationTest(unittest.TestCase):
             assert ctx is not None
             self.assertTrue(ctx.load_errors)
             self.assertEqual(ctx.offers, [])
+
+
+class CouponScoreLunchPathTest(unittest.TestCase):
+    def _coupon_cand_dict(self, **overrides):
+        cand = {
+            "rotationKey": "cp_pending",
+            "humanSummary": "假券餐",
+            "listPriceFen": 0,
+            "tags": ["coupon_meal"],
+            "couponId": "FAKECOUPONID0001",
+            "couponCode": "FAKECOUPONCODE0001",
+            "couponPriceLabel": coupon_snapshots.COUPON_LABEL_UNKNOWN,
+            "items": [
+                {
+                    "productCode": "9900017099",
+                    "productName": "FAKE 券套餐",
+                    "quantity": 1,
+                    "roundList": [
+                        {
+                            "round": "1",
+                            "comboItemList": [{"code": "1010", "name": "假堡"}],
+                        },
+                        {
+                            "round": "2",
+                            "comboItemList": [{"code": "3071", "name": "假可乐"}],
+                        },
+                    ],
+                }
+            ],
+        }
+        cand.update(overrides)
+        return cand
+
+    def test_candidates_from_request_coupon_meta_for_sort_and_budget(self):
+        known = self._coupon_cand_dict(
+            rotationKey="cp_known",
+            couponId="FAKECOUPONID0002",
+            couponCode="FAKECOUPONCODE0002",
+            couponPriceLabel=coupon_snapshots.COUPON_LABEL_POST_DISCOUNT,
+            listPriceFen=1790,
+        )
+        unknown = self._coupon_cand_dict()
+        req = {
+            "budgetFen": 3500,
+            "orderType": 1,
+            "beType": 1,
+            "mealPeriod": "lunch",
+            "candidates": [unknown, known],
+            "prefs": {"satiety": "high"},
+            "satiety": {
+                "requireMain": True,
+                "requireSideOrChicken": True,
+                "requireDrink": True,
+                "forbidDrinkOnlyCombo": True,
+            },
+        }
+        loaded, _warnings = score_lunch.candidates_from_request(req)
+        self.assertEqual(len(loaded), 2)
+        by_key = {c.rotation_key: c for c in loaded}
+        pending = by_key["cp_pending"]
+        priced = by_key["cp_known"]
+        self.assertEqual(pending.meta.get("couponCode"), "FAKECOUPONCODE0001")
+        self.assertEqual(pending.meta.get("couponPriceLabel"), coupon_snapshots.COUPON_LABEL_UNKNOWN)
+        self.assertGreater(
+            score_lunch.sort_price_fen(pending),
+            score_lunch.sort_price_fen(priced),
+        )
+        self.assertIsNone(payable_fen(pending, req))
+        self.assertIsNone(score_lunch.hard_filter(pending, req))
 
 
 class CouponRunNoonSmokeTest(unittest.TestCase):

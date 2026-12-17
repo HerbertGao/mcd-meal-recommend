@@ -1616,6 +1616,9 @@ def candidates_from_request(req: Dict[str, Any]) -> Tuple[List[ScoredCandidate],
                 meta["samePriceExtraFries"] = True
             if c.get("dualPurePairPriceFen") is not None:
                 meta["dualPurePairPriceFen"] = int(c["dualPurePairPriceFen"])
+            for key in ("couponId", "couponCode", "couponPriceLabel"):
+                if c.get(key):
+                    meta[key] = c[key]
             quote = _quote_for(rk, req)
             cand = ScoredCandidate(
                 rotation_key=rk,
